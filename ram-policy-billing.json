@@ -1,0 +1,16 @@
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Sid": "ModelStudioBillingReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "modelstudio:GetBillingOverview",
+        "modelstudio:GetBillingTrend"
+      ],
+      "Resource": [
+        "*"
+      ]
+    }
+  ]
+}

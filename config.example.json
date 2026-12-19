@@ -1,0 +1,24 @@
+{
+  "region": "cn-beijing",
+  "endpoint": null,
+  "locale": "zh-CN",
+  "top_num": 20,
+  "dimensions": ["MAAS_TYPE", "BASE_MODEL", "API_KEY_ID"],
+  "granularity": "DAY",
+  "data_start_date": "2026-04-01",
+  "max_span_days": 31,
+  "max_span_months": 12,
+  "db_path": "data/cost.db",
+  "accounts_file": "accounts.json",
+  "sinks": {
+    "csv": { "type": "csv", "path": "out/cost.csv" },
+    "jsonl": { "type": "jsonl", "path": "out/cost.jsonl" },
+    "erp": {
+      "type": "webhook",
+      "url": "https://your-accounting-system/api/costs",
+      "headers": { "Authorization": "Bearer YOUR_TOKEN" },
+      "timeout": 30
+    }
+  },
+  "server": { "host": "127.0.0.1", "port": 8000 }
+}

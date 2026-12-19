@@ -1,0 +1,2 @@
+alibabacloud_modelstudio20260210>=2.2.5
+alibabacloud_credentials>=1.0.13

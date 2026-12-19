@@ -1,0 +1,21 @@
+# 账号与密钥：绝对不要提交
+accounts.json
+*.credentials.json
+.env
+.env.*
+credentials.ini
+config.json
+
+# 账单数据
+ledger.csv
+ledger*.csv
+*.ledger.csv
+data/
+out/
+*.db
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/

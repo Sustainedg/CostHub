@@ -1,0 +1,16 @@
+{
+  "default": "prod",
+  "accounts": {
+    "prod": {
+      "description": "主账号 - 生产（推荐用环境变量注入密钥）",
+      "ak_env": "BAILIAN_AK_PROD",
+      "sk_env": "BAILIAN_SK_PROD",
+      "region": "cn-beijing"
+    },
+    "sub": {
+      "description": "RAM 子账号 - 复用 aliyun CLI 的 profile",
+      "profile": "bailian-billing",
+      "region": "cn-beijing"
+    }
+  }
+}
