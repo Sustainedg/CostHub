@@ -1,0 +1,9 @@
+# 部署最小集：跑起看板 + 采集 + 记账推送所需（不含 pytest）
+# 采集器 SDK
+alibabacloud_modelstudio20260210>=2.2.5
+alibabacloud_credentials>=1.0.13
+# 看板 / API
+fastapi
+uvicorn
+# 记账输出端 webhook sink
+httpx
