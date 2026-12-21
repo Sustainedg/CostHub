@@ -29,6 +29,11 @@
       <span class="topbar__spacer"></span>
       <button type="button" id="btn-collect" class="btn btn--primary">立即采集</button>
       <button type="button" id="btn-refresh" class="btn">刷新</button>
+      <span class="topbar__user" id="topbar-user" hidden>
+        <span class="topbar__username" id="topbar-username"></span>
+        <button type="button" id="btn-settings" class="btn btn--sm">系统设置</button>
+        <button type="button" id="btn-logout" class="btn btn--sm">退出登录</button>
+      </span>
     </div>
   </div>
 </header>
@@ -137,13 +142,14 @@
       <table class="table">
         <thead>
           <tr>
-            <th>日期</th>
+            <th>渠道</th>
             <th>账号</th>
-            <th>维度</th>
-            <th>分组</th>
+            <th>Key</th>
+            <th>业务类型</th>
             <th>名称</th>
+            <th>数据口径</th>
+            <th>日期</th>
             <th class="num">金额(¥)</th>
-            <th class="num">不含税(¥)</th>
             <th class="num">税(¥)</th>
           </tr>
         </thead>
@@ -187,6 +193,319 @@
   </section>
 
 </main>
+
+<!-- 首次初始化 / 登录 -->
+<div id="auth-gate" class="auth-gate" hidden>
+  <div class="auth-card">
+    <div class="auth-card__brand">
+      <div class="auth-card__logo">百炼</div>
+      <h2 class="auth-card__title">百炼成本归集看板</h2>
+      <p class="auth-card__sub">Model Studio 成本归集与分账</p>
+    </div>
+
+    <form id="setup-form" class="auth-form" hidden novalidate>
+      <h3 class="auth-form__title">初始化系统 · 创建管理员账户</h3>
+      <p class="auth-form__hint">首次部署需要先创建管理员账户，创建后自动登录并进入看板。</p>
+      <label class="auth-field">
+        <span class="auth-field__label">管理员用户名</span>
+        <input class="field__control" id="setup-username" autocomplete="username" placeholder="3~32 位，如 admin" required>
+      </label>
+      <label class="auth-field">
+        <span class="auth-field__label">登录密码（至少 8 位）</span>
+        <input class="field__control" id="setup-pw" type="password" autocomplete="new-password" required>
+      </label>
+      <label class="auth-field">
+        <span class="auth-field__label">确认密码</span>
+        <input class="field__control" id="setup-pw2" type="password" autocomplete="new-password" required>
+      </label>
+      <p class="auth-form__error" id="setup-error" hidden></p>
+      <button type="submit" class="btn btn--primary btn--block" id="btn-setup">创建管理员并进入</button>
+    </form>
+
+    <form id="login-form" class="auth-form" hidden novalidate>
+      <h3 class="auth-form__title">管理员登录</h3>
+      <p class="auth-form__hint">请输入管理员账户的用户名和密码。</p>
+      <label class="auth-field">
+        <span class="auth-field__label">用户名</span>
+        <input class="field__control" id="login-username" autocomplete="username" required>
+      </label>
+      <label class="auth-field">
+        <span class="auth-field__label">密码</span>
+        <input class="field__control" id="login-pw" type="password" autocomplete="current-password" required>
+      </label>
+      <p class="auth-form__error" id="login-error" hidden></p>
+      <button type="submit" class="btn btn--primary btn--block" id="btn-login">登录</button>
+    </form>
+  </div>
+</div>
+
+<!-- 系统设置 -->
+<div id="settings-modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="settings-title">
+  <div class="modal__mask" id="settings-mask"></div>
+  <div class="modal__dialog">
+    <header class="modal__head">
+      <div>
+        <h2 class="modal__title" id="settings-title">系统设置</h2>
+        <p class="modal__sub" id="settings-sub">可视化修改采集参数、阿里云账号与记账输出端</p>
+      </div>
+      <button type="button" class="modal__close" id="settings-close" aria-label="关闭">×</button>
+    </header>
+
+    <div class="settings">
+      <nav class="settings__nav" id="settings-tabs" aria-label="设置分类">
+        <button type="button" class="settings__tab is-active" data-tab="config">采集与存储</button>
+        <button type="button" class="settings__tab" data-tab="accounts">阿里云账号</button>
+        <button type="button" class="settings__tab" data-tab="sinks">记账输出端</button>
+        <button type="button" class="settings__tab" data-tab="security">安全</button>
+      </nav>
+
+      <div class="settings__body">
+        <!-- 采集与存储 -->
+        <section class="settings__panel" data-panel="config">
+          <form id="config-form" class="settings-form" novalidate>
+            <div class="form-grid">
+              <label class="field">
+                <span class="field__label">默认地域 (region)</span>
+                <input class="field__control" id="cfg-region" placeholder="cn-beijing">
+              </label>
+              <label class="field">
+                <span class="field__label">接入点 (endpoint，可选)</span>
+                <input class="field__control" id="cfg-endpoint" placeholder="留空使用默认接入点">
+              </label>
+              <label class="field">
+                <span class="field__label">语言 (locale)</span>
+                <input class="field__control" id="cfg-locale" placeholder="zh-CN">
+              </label>
+              <label class="field">
+                <span class="field__label">TopN 分组数 (1~20)</span>
+                <input class="field__control" id="cfg-top-num" type="number" min="1" max="20">
+              </label>
+              <label class="field">
+                <span class="field__label">默认采集粒度</span>
+                <select class="field__control" id="cfg-granularity">
+                  <option value="DAY">按天 (DAY)</option>
+                  <option value="MONTH">按月 (MONTH)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field__label">数据起始日 (data_start_date)</span>
+                <input class="field__control" id="cfg-data-start" type="date">
+              </label>
+              <label class="field">
+                <span class="field__label">单次最大跨度·天 (1~31)</span>
+                <input class="field__control" id="cfg-max-span-days" type="number" min="1" max="31">
+              </label>
+              <label class="field">
+                <span class="field__label">单次最大跨度·月 (1~12)</span>
+                <input class="field__control" id="cfg-max-span-months" type="number" min="1" max="12">
+              </label>
+              <label class="field">
+                <span class="field__label">明细下钻请求预算 (1~2000)</span>
+                <input class="field__control" id="cfg-max-drill-calls" type="number" min="1" max="2000">
+              </label>
+              <label class="field">
+                <span class="field__label">数据库路径 (db_path)</span>
+                <input class="field__control" id="cfg-db-path">
+              </label>
+              <label class="field">
+                <span class="field__label">账号文件 (accounts_file)</span>
+                <input class="field__control" id="cfg-accounts-file">
+              </label>
+              <label class="field">
+                <span class="field__label">监听地址 (server.host，重启生效)</span>
+                <input class="field__control" id="cfg-server-host">
+              </label>
+              <label class="field">
+                <span class="field__label">监听端口 (server.port，重启生效)</span>
+                <input class="field__control" id="cfg-server-port" type="number" min="1" max="65535">
+              </label>
+            </div>
+            <div class="field">
+              <span class="field__label">默认采集维度（可多选）</span>
+              <div class="checks" id="cfg-dimensions"></div>
+            </div>
+            <div class="settings-form__actions">
+              <button type="submit" class="btn btn--primary" id="btn-save-config">保存采集配置</button>
+              <span class="settings-form__hint" id="cfg-path-hint"></span>
+            </div>
+          </form>
+        </section>
+
+        <!-- 阿里云账号 -->
+        <section class="settings__panel" data-panel="accounts" hidden>
+          <div class="settings-toolbar">
+            <button type="button" class="btn btn--primary" id="btn-add-account">+ 新增阿里云账号</button>
+            <button type="button" class="btn" id="btn-check-accounts">检查凭证</button>
+            <span class="settings-form__hint" id="accounts-hint"></span>
+          </div>
+          <div id="accounts-list" class="cards"></div>
+          <div id="accounts-check" class="check-results" hidden></div>
+
+          <form id="account-form" class="subform" hidden novalidate>
+            <h3 class="subform__title" id="account-form-title">新增账号</h3>
+            <div class="form-grid">
+              <label class="field">
+                <span class="field__label">账号名（唯一标识）</span>
+                <input class="field__control" id="acc-name" placeholder="如 prod">
+              </label>
+              <label class="field">
+                <span class="field__label">备注说明</span>
+                <input class="field__control" id="acc-description" placeholder="如 主账号 - 生产">
+              </label>
+              <label class="field">
+                <span class="field__label">地域 (region，可选)</span>
+                <input class="field__control" id="acc-region" placeholder="cn-beijing">
+              </label>
+              <label class="field">
+                <span class="field__label">凭证方式</span>
+                <select class="field__control" id="acc-mode">
+                  <option value="env">环境变量（推荐）</option>
+                  <option value="ak">直接填写 AccessKey（不推荐）</option>
+                  <option value="profile">aliyun CLI profile</option>
+                  <option value="ini">credentials.ini 文件</option>
+                  <option value="none">暂不配置凭证</option>
+                </select>
+              </label>
+            </div>
+            <div class="form-grid" id="acc-mode-env">
+              <label class="field">
+                <span class="field__label">AK 环境变量名</span>
+                <input class="field__control" id="acc-ak-env" placeholder="{{SECRET_7fyc0czn}}">
+              </label>
+              <label class="field">
+                <span class="field__label">SK 环境变量名</span>
+                <input class="field__control" id="acc-sk-env" placeholder="{{SECRET_cns6kcbz}}">
+              </label>
+              <label class="field">
+                <span class="field__label">STS Token 环境变量名（可选）</span>
+                <input class="field__control" id="acc-token-env" placeholder="ALIBABA_CLOUD_SECURITY_TOKEN">
+              </label>
+              <p class="settings-form__hint">环境变量需存在于启动服务的进程环境中（由部署方 / 面板服务 env 注入）。</p>
+            </div>
+            <div class="form-grid" id="acc-mode-ak" hidden>
+              <label class="field">
+                <span class="field__label">AccessKey ID</span>
+                <input class="field__control" id="acc-ak-id" autocomplete="off" placeholder="LTAI...">
+              </label>
+              <label class="field">
+                <span class="field__label">AccessKey Secret</span>
+                <input class="field__control" id="acc-ak-secret" type="password" autocomplete="new-password" placeholder="留空/保持掩码表示不修改">
+              </label>
+              <label class="field">
+                <span class="field__label">Security Token（STS，可选）</span>
+                <input class="field__control" id="acc-security-token" type="password" autocomplete="off">
+              </label>
+            </div>
+            <div class="form-grid" id="acc-mode-profile" hidden>
+              <label class="field">
+                <span class="field__label">profile 名称</span>
+                <input class="field__control" id="acc-profile" placeholder="bailian-billing">
+              </label>
+              <label class="field">
+                <span class="field__label">aliyun 配置文件路径（可选）</span>
+                <input class="field__control" id="acc-aliyun-config" placeholder="~/.aliyun/config.json">
+              </label>
+            </div>
+            <div class="form-grid" id="acc-mode-ini" hidden>
+              <label class="field">
+                <span class="field__label">credentials.ini 路径</span>
+                <input class="field__control" id="acc-credentials-file" placeholder="~/.alibabacloud/credentials.ini">
+              </label>
+              <label class="field">
+                <span class="field__label">profile 段名（可选）</span>
+                <input class="field__control" id="acc-profile-name" placeholder="default">
+              </label>
+            </div>
+            <div class="settings-form__actions">
+              <button type="submit" class="btn btn--primary" id="btn-save-account">保存账号</button>
+              <button type="button" class="btn" id="btn-cancel-account">取消</button>
+              <span class="settings-form__hint" id="account-form-hint"></span>
+            </div>
+          </form>
+        </section>
+
+        <!-- 记账输出端 -->
+        <section class="settings__panel" data-panel="sinks" hidden>
+          <div class="settings-toolbar">
+            <button type="button" class="btn btn--primary" id="btn-add-sink">+ 新增记账输出端</button>
+            <span class="settings-form__hint" id="sinks-hint">输出端用于把成本记录推送到外部记账系统（config.json → sinks）。</span>
+          </div>
+          <div id="sinks-list" class="cards"></div>
+
+          <form id="sink-form" class="subform" hidden novalidate>
+            <h3 class="subform__title" id="sink-form-title">新增输出端</h3>
+            <div class="form-grid">
+              <label class="field">
+                <span class="field__label">输出端名称</span>
+                <input class="field__control" id="sink-name" placeholder="如 erp">
+              </label>
+              <label class="field">
+                <span class="field__label">类型</span>
+                <select class="field__control" id="sink-type"></select>
+              </label>
+            </div>
+            <div class="form-grid" id="sink-type-file">
+              <label class="field">
+                <span class="field__label">文件路径</span>
+                <input class="field__control" id="sink-path" placeholder="out/cost.csv">
+              </label>
+            </div>
+            <div id="sink-type-webhook" hidden>
+              <div class="form-grid">
+                <label class="field">
+                  <span class="field__label">Webhook URL</span>
+                  <input class="field__control" id="sink-url" placeholder="https://your-accounting-system/api/costs">
+                </label>
+                <label class="field">
+                  <span class="field__label">超时秒数（可选，1~300）</span>
+                  <input class="field__control" id="sink-timeout" type="number" min="1" max="300" placeholder="30">
+                </label>
+              </div>
+              <label class="field">
+                <span class="field__label">请求头 headers（每行一条 Key: Value，敏感值以掩码显示，保持掩码表示不修改）</span>
+                <textarea class="field__control field__textarea" id="sink-headers" rows="3" placeholder="Authorization: Bearer ***"></textarea>
+              </label>
+            </div>
+            <div class="settings-form__actions">
+              <button type="submit" class="btn btn--primary" id="btn-save-sink">保存输出端</button>
+              <button type="button" class="btn" id="btn-cancel-sink">取消</button>
+              <span class="settings-form__hint" id="sink-form-hint"></span>
+            </div>
+          </form>
+        </section>
+
+        <!-- 安全 -->
+        <section class="settings__panel" data-panel="security" hidden>
+          <div class="settings-block">
+            <h3 class="subform__title">当前管理员</h3>
+            <p class="settings-form__hint" id="security-user-info"></p>
+          </div>
+          <form id="pwd-form" class="subform" novalidate>
+            <h3 class="subform__title">修改登录密码</h3>
+            <div class="form-grid">
+              <label class="field">
+                <span class="field__label">原密码</span>
+                <input class="field__control" id="pwd-old" type="password" autocomplete="current-password" required>
+              </label>
+              <label class="field">
+                <span class="field__label">新密码（至少 8 位）</span>
+                <input class="field__control" id="pwd-new" type="password" autocomplete="new-password" required>
+              </label>
+              <label class="field">
+                <span class="field__label">确认新密码</span>
+                <input class="field__control" id="pwd-new2" type="password" autocomplete="new-password" required>
+              </label>
+            </div>
+            <div class="settings-form__actions">
+              <button type="submit" class="btn btn--primary" id="btn-save-pwd">更新密码</button>
+              <span class="settings-form__hint" id="pwd-hint"></span>
+            </div>
+          </form>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
 
 <script src="/static/vendor/echarts.min.js"></script>
 <script src="/static/app.js"></script>

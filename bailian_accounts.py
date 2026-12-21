@@ -56,7 +56,7 @@ def load_accounts_file(path: str) -> Optional[Dict[str, Any]]:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
     except json.JSONDecodeError as e:
-        raise AccountError(f"账号配置文件解析失败（{path}）: {e}")
+        raise AccountError(f"账号配置文件解析失败（{path}）: {e}") from e
     if not isinstance(data, dict):
         raise AccountError(f"账号配置文件格式错误（{path}）：顶层必须是对象")
     if not isinstance(data.get("accounts", {}), dict):
@@ -93,23 +93,12 @@ def get_account_spec(cfg: Dict[str, Any], name: str) -> Dict[str, Any]:
 
 
 def accounts_template() -> Dict[str, Any]:
-    """accounts.json 模板（不含任何真实密钥）。"""
-    return {
-        "default": "prod",
-        "accounts": {
-            "prod": {
-                "description": "主账号 - 生产",
-                "ak_env": "BAILIAN_AK_PROD",
-                "sk_env": "BAILIAN_SK_PROD",
-                "region": "cn-beijing",
-            },
-            "sub": {
-                "description": "RAM 子账号 - 只读账单",
-                "profile": "bailian-billing",
-                "region": "cn-beijing",
-            },
-        },
-    }
+    """accounts.json 模板：空账号列表，不预置任何演示账号。
+
+    账号由用户手动填写，或在看板「系统设置 → 阿里云账号」里添加。
+    字段格式见 ``accounts.example.json``。
+    """
+    return {"default": None, "accounts": {}}
 
 
 def write_template(path: str, overwrite: bool = False) -> str:
@@ -130,7 +119,7 @@ def _from_provider(provider, kind: str) -> Dict[str, Any]:
     try:
         cred = provider.get_credentials()
     except Exception as e:  # CredentialException 等
-        raise AccountError(f"{kind} 凭证解析失败: {e}")
+        raise AccountError(f"{kind} 凭证解析失败: {e}") from e
     ak = cred.get_access_key_id()
     sk = cred.get_access_key_secret()
     if not ak or not sk:
@@ -159,21 +148,23 @@ def resolve_credentials(spec: Dict[str, Any], name: str = "") -> Dict[str, Any]:
             "source": f"账号 '{name or spec.get('name', '?')}' 的 access_key_id/access_key_secret",
         }
 
-    # 2) 环境变量（先按账号指定的名字，再回落到默认名字）
+    # 2) 环境变量：只在账号**显式声明**了 ak_env / sk_env 时才读。
+    # 不再无条件回落到 ALIBABA_CLOUD_ACCESS_KEY_ID —— 那是「静默用环境变量里的
+    # 密钥去采集」，账号配置里没写就等于没授权（铁律 §1.1）。
     ak_env = spec.get("ak_env")
     sk_env = spec.get("sk_env")
-    candidates = []
-    if ak_env:
-        candidates.append((ak_env, sk_env or DEFAULT_SK_ENV))
-    candidates.append((DEFAULT_AK_ENV, DEFAULT_SK_ENV))
-    for a_env, s_env in candidates:
+    if ak_env or sk_env:
+        a_env = ak_env or DEFAULT_AK_ENV
+        s_env = sk_env or DEFAULT_SK_ENV
         env_ak = os.environ.get(a_env)
         env_sk = os.environ.get(s_env)
         if env_ak and env_sk:
             return {
                 "access_key_id": env_ak,
                 "access_key_secret": env_sk,
-                "security_token": os.environ.get(spec.get("token_env") or "ALIBABA_CLOUD_SECURITY_TOKEN"),
+                "security_token": os.environ.get(
+                    spec.get("token_env") or "ALIBABA_CLOUD_SECURITY_TOKEN"
+                ),
                 "source": f"环境变量 {a_env} / {s_env}",
             }
 
@@ -183,7 +174,7 @@ def resolve_credentials(spec: Dict[str, Any], name: str = "") -> Dict[str, Any]:
         try:
             from alibabacloud_credentials.provider.cli_profile import CLIProfileCredentialsProvider
         except Exception as e:
-            raise AccountError(f"导入 aliyun CLI 凭证模块失败: {e}")
+            raise AccountError(f"导入 aliyun CLI 凭证模块失败: {e}") from e
         provider = CLIProfileCredentialsProvider(
             profile_name=profile,
             profile_file=spec.get("aliyun_config_file"),
@@ -196,7 +187,7 @@ def resolve_credentials(spec: Dict[str, Any], name: str = "") -> Dict[str, Any]:
         try:
             from alibabacloud_credentials.provider.profile import ProfileCredentialsProvider
         except Exception as e:
-            raise AccountError(f"导入 SDK 凭证模块失败: {e}")
+            raise AccountError(f"导入 SDK 凭证模块失败: {e}") from e
         section = spec.get("profile_name") or spec.get("profile")
         provider = ProfileCredentialsProvider(
             profile_file=ini_file,
@@ -209,7 +200,9 @@ def resolve_credentials(spec: Dict[str, Any], name: str = "") -> Dict[str, Any]:
         f"  a) 在 accounts.json 里配置 ak_env/sk_env 指向的环境变量，并 export；\n"
         f"  b) 配置 access_key_id/access_key_secret（不推荐，会进版本库）；\n"
         f"  c) 配置 profile（aliyun CLI 的 ~/.aliyun/config.json 里的 profile 名）；\n"
-        f"  d) 配置 credentials_file（SDK 的 credentials.ini）。"
+        f"  d) 配置 credentials_file（SDK 的 credentials.ini）。\n"
+        f"注意：不会静默使用 ALIBABA_CLOUD_ACCESS_KEY_ID 等默认凭证链，"
+        f"用环境变量就要显式写 ak_env/sk_env。"
     )
 
 
@@ -258,7 +251,8 @@ def print_accounts(cfg: Optional[Dict[str, Any]], path: str) -> None:
         print(
             "可用做法：\n"
             f"  1) cp accounts.example.json {DEFAULT_ACCOUNTS_FILE} 然后填写；\n"
-            f"  2) 或直接 export {DEFAULT_AK_ENV}=xxx {DEFAULT_SK_ENV}=xxx（走默认凭证链）。",
+            f"  2) 在账号里写 ak_env/sk_env 指向你 export 的环境变量"
+            f"（默认名 {DEFAULT_AK_ENV} / {DEFAULT_SK_ENV}）。",
             file=sys.stderr,
         )
         return
