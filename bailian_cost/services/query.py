@@ -15,7 +15,14 @@ import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..db import fetch_records
-from ..models import CostRecord, DIMENSION_NAMES
+from ..models import (
+    DIMENSION_NAMES,
+    GRANULARITY_NAMES,
+    KEY_DETAIL_DIMENSION,
+    CostRecord,
+    period_label,
+    record_to_ledger_row,
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -357,7 +364,14 @@ def records(
     limit: int = 100,
     offset: int = 0,
     sort: str = "date",
+    exclude_total: bool = True,
+    exclude_zero: bool = True,
 ) -> Dict[str, Any]:
+    """明细视图：默认不显示 TOTAL 合计行与金额为 0 的记录。
+
+    这是给人看的明细表；口径汇总（看板总额、导出、推送）不走这里，
+    所以过滤不影响「总额只认 TOTAL 行」的约定。
+    """
     total, items = fetch_records(
         conn,
         start=start,
@@ -370,6 +384,8 @@ def records(
         limit=limit,
         offset=offset,
         sort=sort,
+        exclude_total=exclude_total,
+        exclude_zero=exclude_zero,
     )
     return {
         "total": total,
@@ -382,6 +398,24 @@ def records(
 def _record_json(r: CostRecord) -> Dict[str, Any]:
     d = r.to_dict()
     d["dimension_name"] = DIMENSION_NAMES.get(r.dimension, r.dimension)
+    # 粒度语义：月记录的 date 是当月 1 号，必须写清它是「整月汇总」，
+    # 否则会被误读成某一天的数据。
+    d["granularity_name"] = GRANULARITY_NAMES.get(
+        (r.granularity or "").upper(), r.granularity
+    )
+    d["period_label"] = period_label(r.date, r.granularity)
+    # 业务字段：前端表格与记账系统只认这 7 列，不再自己拆 group_key
+    ledger = record_to_ledger_row(r)
+    d["channel"] = ledger["channel"]
+    d["api_key"] = ledger["api_key"]
+    d["maas_type"] = ledger["maas_type"]
+    d["name"] = ledger["name"]
+    if r.dimension == KEY_DETAIL_DIMENSION:
+        attrs = r.attrs or {}
+        d["api_key_name"] = attrs.get("api_key_name") or d["api_key"]
+        d["maas_type_name"] = attrs.get("maas_type_name") or d["maas_type"]
+        d["base_model"] = attrs.get("base_model") or ""
+        d["base_model_name"] = attrs.get("base_model_name") or ""
     return d
 
 

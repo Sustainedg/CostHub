@@ -24,7 +24,7 @@ import os
 import sys
 from typing import Any, Dict, Iterable, List, Optional
 
-from ..models import LEDGER_FIELDS, CostRecord, record_to_ledger_row
+from ..models import LEDGER_FIELDS, CostRecord, ledger_rows
 from .base import BaseSink, SinkError, register
 
 
@@ -47,14 +47,14 @@ class CsvSink(BaseSink):
         path = self.options.get("path") or "out/cost.csv"
         _ensure_parent(path)
         exists = os.path.exists(path)
+        rows = ledger_rows(records)
         with open(path, "a", newline="", encoding="utf-8-sig") as f:
             w = csv.DictWriter(f, fieldnames=LEDGER_FIELDS)
             if not exists:
                 w.writeheader()
-            count = 0
-            for r in records:
-                w.writerow(record_to_ledger_row(r))
-                count += 1
+            for row in rows:
+                w.writerow(row)
+        count = len(rows)
         return {
             "sink": self.name or "csv",
             "pushed": count,

@@ -30,18 +30,19 @@ from __future__ import annotations
 
 import argparse
 import csv
+import importlib.util
 import json
 import os
 import sys
 from typing import Any, Dict, List, Optional
 
-try:
-    from alibabacloud_tea_openapi import models as open_api_util_models
-    from alibabacloud_modelstudio20260210 import models as ms_models
-    from alibabacloud_modelstudio20260210.client import Client
-except ImportError:  # pragma: no cover
+# 只探测依赖是否可用，实际调用都委托给 bailian_cost.collectors.modelstudio。
+# 用 find_spec 探测而不是 import：避免为了「检查存在」而引入未使用的模块名。
+_REQUIRED_MODULES = ("alibabacloud_tea_openapi", "alibabacloud_modelstudio20260210")
+_missing = [m for m in _REQUIRED_MODULES if importlib.util.find_spec(m) is None]
+if _missing:  # pragma: no cover
     print(
-        "缺少依赖，请先执行: pip install -r requirements.txt",
+        f"缺少依赖 {', '.join(_missing)}，请先执行: pip install -r requirements.txt",
         file=sys.stderr,
     )
     sys.exit(1)
@@ -55,7 +56,11 @@ try:
         fetch_overview,
         fetch_trend,
     )
-    from bailian_cost.models import LEDGER_FIELDS
+    from bailian_cost.models import (
+        GRANULARITY_NAMES,
+        LEDGER_FIELDS,
+        period_label,
+    )
 except ImportError:  # pragma: no cover
     print(
         "缺少 bailian_cost 包，请把 bailian_cost 目录与 bailian_billing.py 放在同一目录下。",
@@ -91,33 +96,30 @@ def _f(value: Any) -> Optional[float]:
 
 
 # --------------------------------------------------------------------------- #
-# 账本（CSV）：按 (日期, 维度, 分组) 幂等更新，避免重复记账
+# 账本（CSV）：业务视角，按 (渠道, 账号, Key, 业务类型, 名称, 数据口径, 日期) 幂等更新
+# 「数据口径 + 日期」进唯一键：月记录挂在当月 1 号，不带口径会和某一天的数据混淆。
 # --------------------------------------------------------------------------- #
+LEDGER_KEY = (
+    "channel", "account", "api_key", "maas_type", "name",
+    "granularity_name", "period_label",
+)
+
+
+def _ledger_key(r: Dict[str, Any]) -> tuple:
+    return tuple(str(r.get(k, "") or "") for k in LEDGER_KEY)
+
 
 def upsert_ledger(path: str, rows: List[Dict[str, Any]]) -> int:
     existing: Dict[tuple, Dict[str, str]] = {}
     if os.path.exists(path):
         with open(path, "r", newline="", encoding="utf-8-sig") as f:
             for r in csv.DictReader(f):
-                key = (
-                    r.get("date", ""),
-                    r.get("account", ""),
-                    r.get("dimension", ""),
-                    r.get("group_key", ""),
-                )
-                existing[key] = r
+                existing[_ledger_key(r)] = r
     for r in rows:
-        key = (r["date"], r.get("account", ""), r["dimension"], r["group_key"])
-        existing[key] = {k: ("" if r.get(k) is None else str(r.get(k))) for k in LEDGER_FIELDS}
-    out = sorted(
-        existing.values(),
-        key=lambda r: (
-            r.get("date", ""),
-            r.get("account", ""),
-            r.get("dimension", ""),
-            r.get("group_key", ""),
-        ),
-    )
+        existing[_ledger_key(r)] = {
+            k: ("" if r.get(k) is None else str(r.get(k))) for k in LEDGER_FIELDS
+        }
+    out = sorted(existing.values(), key=_ledger_key)
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=LEDGER_FIELDS)
         w.writeheader()
@@ -127,43 +129,50 @@ def upsert_ledger(path: str, rows: List[Dict[str, Any]]) -> int:
 
 
 def trend_to_ledger_rows(
-    trend: Dict[str, Any], dimension: str, account: str = ""
+    trend: Dict[str, Any], dimension: str, account: str = "", channel: str = "阿里云"
 ) -> List[Dict[str, Any]]:
-    rows: List[Dict[str, Any]] = []
+    """把 trend 响应转成业务账本行。
+
+    每行都带「数据口径 + 日期」：日数据就是当天，月数据是整月汇总
+    （挂在当月 1 号，label 写明截止到月底），避免两种口径混在一起看不清。
+    dimension 决定这一列填到哪个业务字段：API_KEY_ID -> Key，
+    MAAS_TYPE -> 业务类型，其它维度 -> 名称。
+    """
+    granularity = (trend.get("granularity") or "DAY").upper()
+    buckets: Dict[tuple, Dict[str, Any]] = {}
+
+    def add(period: Dict[str, Any], detail: Dict[str, Any]) -> None:
+        key = str(detail.get("key") or "")
+        name = detail.get("name") or key
+        row = {
+            "channel": channel,
+            "account": account,
+            "api_key": "",
+            "maas_type": "",
+            "name": name,
+            "granularity_name": GRANULARITY_NAMES.get(granularity, granularity),
+            "period_label": period_label(period.get("date") or "", granularity),
+            "amount": 0.0,
+            "tax_amount": 0.0,
+        }
+        if dimension == "API_KEY_ID":
+            row["api_key"] = key
+        elif dimension == "MAAS_TYPE":
+            row["maas_type"] = name
+        bkey = _ledger_key(row)
+        b = buckets.setdefault(bkey, row)
+        b["amount"] += float(detail.get("amount") or 0)
+        b["tax_amount"] += float(detail.get("taxAmount") or 0)
+
     for period in trend["resultByTime"]:
         if not period.get("details"):
-            # 没有分组明细时，用周期总额记一笔
-            rows.append(
-                {
-                    "date": period["date"],
-                    "account": account,
-                    "granularity": trend["granularity"],
-                    "dimension": dimension,
-                    "group_key": "TOTAL",
-                    "group_name": "合计",
-                    "amount": period.get("amount"),
-                    "pretax_amount": period.get("pretaxAmount"),
-                    "tax_amount": period.get("taxAmount"),
-                    "currency": period.get("currency"),
-                }
-            )
+            add(period, {"key": "TOTAL", "name": "合计",
+                         "amount": period.get("amount"),
+                         "taxAmount": period.get("taxAmount")})
             continue
         for d in period["details"]:
-            rows.append(
-                {
-                    "date": period["date"],
-                    "account": account,
-                    "granularity": trend["granularity"],
-                    "dimension": dimension,
-                    "group_key": d.get("key"),
-                    "group_name": d.get("name"),
-                    "amount": d.get("amount"),
-                    "pretax_amount": d.get("pretaxAmount"),
-                    "tax_amount": d.get("taxAmount"),
-                    "currency": period.get("currency"),
-                }
-            )
-    return rows
+            add(period, d)
+    return [buckets[k] for k in sorted(buckets)]
 
 
 # --------------------------------------------------------------------------- #
@@ -247,8 +256,11 @@ def main() -> None:
 
     targets: List[Dict[str, Any]] = []
     if args.all_accounts:
-        if not cfg:
-            sys.exit(f"--all-accounts 需要账号配置文件 {args.accounts_file}")
+        if not cfg or not accounts_mod.account_names(cfg):
+            sys.exit(
+                f"没有可采集的账号：请先在 {args.accounts_file} 中添加，"
+                f"或执行 python bailian_billing.py accounts --init-accounts 生成模板"
+            )
         for name in accounts_mod.account_names(cfg):
             spec = accounts_mod.get_account_spec(cfg, name)
             targets.append({"name": name, "spec": spec})
@@ -256,18 +268,19 @@ def main() -> None:
         if not cfg:
             sys.exit(
                 f"未找到账号配置文件 {args.accounts_file}，无法使用 --account {args.account}。\n"
-                f"先执行: python bailian_billing.py accounts --init"
+                f"先执行: python bailian_billing.py accounts --init-accounts"
             )
         spec = accounts_mod.get_account_spec(cfg, args.account)
         targets.append({"name": args.account, "spec": spec})
     else:
         default_name = accounts_mod.default_account_name(cfg)
-        if default_name:
-            spec = accounts_mod.get_account_spec(cfg, default_name)
-            targets.append({"name": default_name, "spec": spec})
-        else:
-            # 没有账号配置：走官方默认凭证链（环境变量 / aliyun CLI profile / ECS RAM Role ...）
-            targets.append({"name": "default", "spec": {}})
+        if not default_name:
+            sys.exit(
+                f"没有可采集的账号：请先在 {args.accounts_file} 中添加，"
+                f"或执行 python bailian_billing.py accounts --init-accounts 生成模板"
+            )
+        spec = accounts_mod.get_account_spec(cfg, default_name)
+        targets.append({"name": default_name, "spec": spec})
 
     dims = parse_filter(args.filter)
     results = []
@@ -279,7 +292,13 @@ def main() -> None:
         region = args.region or spec.get("region") or "cn-beijing"
         endpoint = args.endpoint or spec.get("endpoint")
         try:
-            cred = accounts_mod.resolve_credentials(spec, name) if spec else None
+            # 账号存在但没配凭证方式时直接报错，不静默走官方默认凭证链
+            if not spec:
+                raise accounts_mod.AccountError(
+                    f"账号 '{name}' 未配置凭证：请在 {args.accounts_file} 里为该账号"
+                    f"选择凭证方式（ak_env / access_key_id / profile / credentials_file）"
+                )
+            cred = accounts_mod.resolve_credentials(spec, name)
         except accounts_mod.AccountError as e:
             print(f"[{name}] 凭证不可用: {e}", file=sys.stderr)
             failed += 1

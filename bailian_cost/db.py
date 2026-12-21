@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Iterable, List, Optional, Tuple
 
 from .models import CostRecord
 
@@ -58,6 +58,30 @@ CREATE TABLE IF NOT EXISTS collect_runs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_time ON collect_runs (started_at);
+
+-- 管理员账户（首次部署需初始化创建）与会话
+CREATE TABLE IF NOT EXISTS users (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    username    TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    password_salt TEXT NOT NULL,
+    role        TEXT NOT NULL DEFAULT 'admin',
+    created_at  TEXT,
+    updated_at  TEXT,
+    last_login_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS auth_sessions (
+    token_hash  TEXT PRIMARY KEY,
+    user_id     INTEGER NOT NULL,
+    created_at  TEXT,
+    expires_at  TEXT,
+    user_agent  TEXT,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON auth_sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_exp  ON auth_sessions(expires_at);
 """
 
 
@@ -144,6 +168,34 @@ def count_records(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) AS c FROM cost_records").fetchone()["c"]
 
 
+def delete_records(
+    conn: sqlite3.Connection,
+    dimensions: Iterable[str],
+    source: Optional[str] = None,
+    account: Optional[str] = None,
+) -> int:
+    """按维度删除记录（用于清掉旧版「三维度散落」的过时明细）。
+
+    只允许按维度集合删，不接受任意 SQL 条件；返回删除行数。
+    注意 TOTAL 行不在这里删 —— 它是口径来源，由重新采集覆盖。
+    """
+    dims = [d for d in dimensions if d]
+    if not dims:
+        return 0
+    placeholders = ",".join("?" for _ in dims)
+    sql = f"DELETE FROM cost_records WHERE dimension IN ({placeholders})"
+    params: List[Any] = list(dims)
+    if source:
+        sql += " AND source = ?"
+        params.append(source)
+    if account:
+        sql += " AND account = ?"
+        params.append(account)
+    cur = conn.execute(sql, params)
+    conn.commit()
+    return cur.rowcount
+
+
 def last_collect_at(conn: sqlite3.Connection) -> Optional[str]:
     row = conn.execute(
         "SELECT MAX(finished_at) AS t FROM collect_runs WHERE status='ok'"
@@ -174,8 +226,14 @@ def fetch_records(
     limit: int = 100,
     offset: int = 0,
     sort: str = "date",
+    exclude_total: bool = False,
+    exclude_zero: bool = False,
 ) -> Tuple[int, List[CostRecord]]:
-    """分页查询明细。start/end 形如 YYYY-MM-DD。"""
+    """分页查询明细。start/end 形如 YYYY-MM-DD。
+
+    exclude_total / exclude_zero 是「明细视图」用的开关，默认关闭，
+    保证导出与推送仍能拿到 TOTAL 口径行和零金额行（口径约定要求）。
+    """
     where: List[str] = []
     params: List[Any] = []
     if start:
@@ -190,6 +248,12 @@ def fetch_records(
         if val:
             where.append(f"{col} = ?")
             params.append(val)
+    # 显式要 TOTAL 时不过滤合计行，否则这个查询永远返回空
+    if exclude_total and dimension != "TOTAL":
+        where.append("dimension <> 'TOTAL'")
+    if exclude_zero:
+        # 金额未知（NULL）在界面上同样显示为 ¥0.00，一并当作零金额过滤
+        where.append("amount IS NOT NULL AND amount <> 0")
     clause = (" WHERE " + " AND ".join(where)) if where else ""
 
     total = conn.execute(

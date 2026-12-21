@@ -20,12 +20,12 @@ import json
 import os
 import sys
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
 from .accounting import SinkError, create_sink, list_sink_types
 from .config import Config
 from .db import connect
-from .models import LEDGER_FIELDS, record_to_ledger_row
+from .models import LEDGER_FIELDS, ledger_rows
 from .services import collect as collect_service
 from .services import query as query_service
 
@@ -101,7 +101,7 @@ def cmd_collect(args, cfg: Config) -> int:
             all_accounts=args.all_accounts,
             start=args.start,
             end=args.end,
-            granularity=args.granularity,
+            granularity=(args.granularity or cfg.get("granularity") or "DAY"),
             dimensions=args.dimensions,
             config=cfg,
             collector_name=args.collector,
@@ -112,7 +112,8 @@ def cmd_collect(args, cfg: Config) -> int:
     for r in results:
         _p(
             f"[{r['account']}] 状态={r['status']} 记录={r.get('records', 0)} "
-            f"写入={r.get('written', 0)}  {r.get('message', '')}"
+            f"写入={r.get('written', 0)} 清理旧明细={r.get('cleaned', 0)}  "
+            f"{r.get('message', '')}"
         )
     total = sum(r.get("records", 0) for r in results)
     failed = [r for r in results if r.get("status") == "failed"]
@@ -174,6 +175,8 @@ def cmd_records(args, cfg: Config) -> int:
             dimension=args.dimension,
             limit=args.limit,
             offset=args.offset,
+            exclude_total=not args.include_total,
+            exclude_zero=not args.include_zero,
         )
     finally:
         conn.close()
@@ -183,6 +186,7 @@ def cmd_records(args, cfg: Config) -> int:
         return 0
 
     _p(f"共 {data['total']} 条，显示 {len(data['items'])} 条")
+    # LEDGER_FIELDS 已含「数据口径 + 日期」两列，直接按它输出即可
     _p("  " + " | ".join(LEDGER_FIELDS))
     for it in data["items"]:
         _p("  " + " | ".join(str(it.get(k, "")) for k in LEDGER_FIELDS))
@@ -215,8 +219,8 @@ def cmd_export(args, cfg: Config) -> int:
         buf = io.StringIO()
         w = csv.DictWriter(buf, fieldnames=LEDGER_FIELDS)
         w.writeheader()
-        for r in recs:
-            w.writerow(record_to_ledger_row(r))
+        for row in ledger_rows(recs):
+            w.writerow(row)
         out = args.out or "out/cost.csv"
         _write(out, buf.getvalue())
     _p(f"已导出 {len(recs)} 条到 {out}")
@@ -327,7 +331,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("collect", help="采集账单入库")
     sp.add_argument("--start", help="开始日期 YYYY-MM-DD")
     sp.add_argument("--end", help="结束日期 YYYY-MM-DD")
-    sp.add_argument("--granularity", default="DAY", choices=["DAY", "MONTH"])
+    sp.add_argument("--granularity", choices=["DAY", "MONTH"],
+                    help="采集粒度，默认取 config.json 的 granularity")
     sp.add_argument("--dimensions", nargs="*", help="要采集的维度，默认取 config")
     sp.add_argument("--account", help="只采集指定账号")
     sp.add_argument("--all-accounts", action="store_true", help="采集所有账号")
@@ -351,6 +356,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--limit", type=int, default=50)
     sp.add_argument("--offset", type=int, default=0)
     sp.add_argument("--json", action="store_true")
+    sp.add_argument("--include-total", action="store_true",
+                    help="显示 TOTAL 合计行（默认隐藏）")
+    sp.add_argument("--include-zero", action="store_true",
+                    help="显示金额为 0 的记录（默认隐藏）")
 
     # export
     sp = sub.add_parser("export", help="导出 CSV / JSONL")

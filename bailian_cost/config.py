@@ -24,14 +24,18 @@ DEFAULTS: Dict[str, Any] = {
     "endpoint": None,
     "locale": "zh-CN",
     "top_num": 20,
-    # 默认采集哪些维度（一次请求只能一个维度，所以是列表）
-    "dimensions": ["MAAS_TYPE", "BASE_MODEL", "API_KEY_ID"],
+    # 默认采集哪些维度（一次请求只能一个维度，所以是列表）。
+    # API_KEY_DETAIL 是复合维度：一条明细同时带 Key / 业务类型 / 基础模型，
+    # 避免旧版三维度并采时同一笔费用被拆成互相对不上的多套记录。
+    "dimensions": ["API_KEY_DETAIL"],
     "granularity": "DAY",
     # 数据可用起始日（百炼 OpenAPI 只支持 2026-04-01 之后）
     "data_start_date": "2026-04-01",
     # 单次请求最大跨度（天 / 月），接口限制：日 <= 31 天，月 <= 12 个月
     "max_span_days": 31,
     "max_span_months": 12,
+    # 复合维度（API_KEY_DETAIL）下钻的请求预算，防止 Key 很多时请求爆炸
+    "max_drill_calls": 60,
     # 存储
     "db_path": DEFAULT_DB_PATH,
     "accounts_file": "accounts.json",
@@ -59,6 +63,7 @@ def config_template() -> Dict[str, Any]:
         "data_start_date": DEFAULTS["data_start_date"],
         "max_span_days": DEFAULTS["max_span_days"],
         "max_span_months": DEFAULTS["max_span_months"],
+        "max_drill_calls": DEFAULTS["max_drill_calls"],
         "db_path": DEFAULTS["db_path"],
         "accounts_file": DEFAULTS["accounts_file"],
         "sinks": json.loads(json.dumps(DEFAULTS["sinks"])),
@@ -116,6 +121,7 @@ class Config:
             "ENDPOINT": "endpoint",
             "LOCALE": "locale",
             "TOP_NUM": "top_num",
+            "MAX_DRILL_CALLS": "max_drill_calls",
             "ACCOUNTS_FILE": "accounts_file",
             "GRANULARITY": "granularity",
             "DATA_START_DATE": "data_start_date",
@@ -124,7 +130,7 @@ class Config:
             val = os.environ.get(ENV_PREFIX + env_key)
             if val is None or val == "":
                 continue
-            if cfg_key == "top_num":
+            if cfg_key in ("top_num", "max_drill_calls"):
                 try:
                     data[cfg_key] = int(val)
                 except ValueError:

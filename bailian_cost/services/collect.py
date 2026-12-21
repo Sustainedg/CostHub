@@ -9,12 +9,17 @@ from __future__ import annotations
 
 import os
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any, Dict, List, Optional
 
-from ..collectors import CollectorError, create_collector, list_collectors
-from ..db import log_run, upsert_records
-from ..models import CostRecord
+from ..collectors import CollectorError, create_collector
+from ..db import delete_records, log_run, upsert_records
+from ..models import (
+    KEY_DETAIL_DIMENSION,
+    LEGACY_DETAIL_DIMENSIONS,
+    CostRecord,
+    normalize_dimensions,
+)
 
 # 老脚本里的账号模块放在仓库根目录，这里做一次柔性导入
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -59,7 +64,8 @@ def resolve_targets(
 ) -> List[Dict[str, Any]]:
     """返回待采集的账号列表 [{name, spec}]。
 
-    没有账号配置文件时，退回官方默认凭证链（账号名 'default'）。
+    没有任何账号配置时直接报错，不再静默退回「官方默认凭证链」，
+    避免在用户不知情的情况下用环境变量里的密钥去采集。
     """
     if accounts_mod is None:  # pragma: no cover
         raise CollectError("缺少 bailian_accounts.py，无法解析多账号配置")
@@ -68,8 +74,11 @@ def resolve_targets(
     targets: List[Dict[str, Any]] = []
 
     if all_accounts:
-        if not cfg:
-            raise CollectError(f"--all-accounts 需要账号配置文件 {accounts_file}")
+        if not cfg or not accounts_mod.account_names(cfg):
+            raise CollectError(
+                f"没有可采集的账号：请先在 {accounts_file} 或看板"
+                f"「系统设置 → 阿里云账号」中添加账号"
+            )
         for name in accounts_mod.account_names(cfg):
             targets.append({"name": name, "spec": accounts_mod.get_account_spec(cfg, name)})
         return targets
@@ -89,8 +98,10 @@ def resolve_targets(
                 "spec": accounts_mod.get_account_spec(cfg, default_name),
             }
         ]
-    # 完全没有配置：走官方默认凭证链
-    return [{"name": "default", "spec": {}}]
+    raise CollectError(
+        f"没有可采集的账号：请先在 {accounts_file} 或看板"
+        f"「系统设置 → 阿里云账号」中添加账号"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -110,13 +121,18 @@ def collect_for_account(
     """采集单个账号并落库，返回结果字典。"""
     cfg_data = getattr(config, "data", {}) if config is not None else {}
 
-    # 凭证：账号配置优先，没有则走官方默认凭证链
-    credential = None
-    if spec:
-        try:
-            credential = accounts_mod.resolve_credentials(spec, account)
-        except Exception as e:  # noqa: BLE001
-            raise CollectError(f"[{account}] 凭证不可用: {e}") from e
+    # 凭证：必须来自账号配置，不允许静默回落到环境变量里的默认凭证链。
+    # 账号存在但没配任何凭证方式时同样报错——空 spec 会一路走到
+    # collectors.build_client() 的「官方默认凭证链」，等于用用户不知情的密钥去采集。
+    if not spec:
+        raise CollectError(
+            f"[{account}] 未配置凭证：请在 accounts.json 或看板「系统设置 → 阿里云账号」"
+            f"里为该账号选择凭证方式（环境变量 / AccessKey / profile / credentials.ini）"
+        )
+    try:
+        credential = accounts_mod.resolve_credentials(spec, account)
+    except Exception as e:  # noqa: BLE001 - 底层凭证异常统一转译成 CollectError
+        raise CollectError(f"[{account}] 凭证不可用: {e}") from e
 
     options = {
         "region": spec.get("region") or cfg_data.get("region") or "cn-beijing",
@@ -125,12 +141,17 @@ def collect_for_account(
         "top_num": cfg_data.get("top_num") or 20,
         "max_span_days": cfg_data.get("max_span_days") or 31,
         "max_span_months": cfg_data.get("max_span_months") or 12,
+        "max_drill_calls": cfg_data.get("max_drill_calls") or 60,
         "include_history": cfg_data.get("include_history", False),
         "credential": credential,
     }
     collector = create_collector(collector_name, account=account, options=options)
 
-    dims = dimensions or cfg_data.get("dimensions") or ["MAAS_TYPE"]
+    # 旧配置里的「API Key + 业务类型 + 基础模型」三件套合并成复合维度，
+    # 否则同一笔费用会在明细里被拆成互相对不上的多套记录。
+    dims = normalize_dimensions(
+        dimensions or cfg_data.get("dimensions") or ["MAAS_TYPE"]
+    )
     records: List[CostRecord] = []
     errors: List[str] = []
     for dim in dims:
@@ -151,6 +172,18 @@ def collect_for_account(
         )
         raise CollectError(f"[{account}] 采集失败: {'; '.join(errors)}")
 
+    # 复合维度落库后，旧版三维度拆出来的明细就是过时口径（同一笔钱被拆成
+    # Key / 业务类型 / 模型三套记录）。这里只在复合维度采集成功时清理，
+    # 且限定在同一 source + account 下，避免误删其它数据源。
+    cleaned = 0
+    if KEY_DETAIL_DIMENSION in dims and not errors:
+        cleaned = delete_records(
+            conn,
+            dimensions=LEGACY_DETAIL_DIMENSIONS,
+            source=collector_name,
+            account=account,
+        )
+
     written = upsert_records(conn, records)
     log_run(
         conn, collector_name, account, start, end, granularity,
@@ -160,6 +193,7 @@ def collect_for_account(
         "account": account,
         "records": len(records),
         "written": written,
+        "cleaned": cleaned,
         "status": "ok" if not errors else "partial",
         "message": "; ".join(errors) or "ok",
     }
