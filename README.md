@@ -34,6 +34,14 @@ GET https://modelstudio.cn-beijing.aliyuncs.com/modelstudio/billing/trend
     &topNum=20&locale=zh-CN
 ```
 
+> ⚠️ **`timePeriod` 的格式随 `granularity` 变化**（实测确认）：
+> - `granularity=DAY` → `start`/`end` 用 `yyyy-MM-dd`，如 `2026-12-01`
+> - `granularity=MONTH` → `start`/`end` 用 `yyyy-MM`，如 `2026-12`；传 `2026-12-01` 会报
+>   `Telemetry.InvalidParams: timePeriod.start format illegal`
+>
+> 采集器内部已统一处理：调用方始终传 `YYYY-MM-DD`，`fetch_trend` 按粒度自动转换。
+> 另外注意 `GetBillingOverview` 用的是 `billMonth=yyyy-MM`，别和 trend 的 `timePeriod` 混用。
+
 - 认证：**AccessKey（AK/SK）**，不是百炼的 API Key。签名 `ACS3-HMAC-SHA256`，建议直接用官方 SDK（自动签名）。
 - 接入点：`modelstudio.<region>.aliyuncs.com`（该 API 目前只有 `cn-beijing`）。
 - 限流：10 QPS。
@@ -46,6 +54,7 @@ GET https://modelstudio.cn-beijing.aliyuncs.com/modelstudio/billing/trend
 | `MAAS_TYPE` | 业务类型：`inference` 模型调用 / `training` 模型训练 / `model_units` 模型单元 / `capacity_reserved` 容量预留 |
 | `BASE_MODEL` | 基础模型，如 `qwen-plus` |
 | `API_KEY_ID` | API Key ID（只给 ID，不给明文）——**做分账/按 Key 记账就用这个** |
+| `API_KEY_DETAIL` | 复合维度（本项目扩展）：一次下钻同时拿到 Key × 业务类型 × 基础模型，看板默认采集它 |
 | `WORKSPACE_ID` | 业务空间 ID（最小分账单元） |
 | `FEE_TYPE` | `billing` 账单费用 / `subscription` 订阅购买费用（Token Plan、预置吞吐、模型单元、节省计划） |
 | `CHARGE_TYPE` | `postpaid` 后付费 / `prepaid` 预付费 |
@@ -75,8 +84,12 @@ GET https://modelstudio.cn-beijing.aliyuncs.com/modelstudio/billing/trend
 
 ```bash
 pip install -r requirements.txt
-export ALIBABA_CLOUD_ACCESS_KEY_ID=xxx
-export ALIBABA_CLOUD_ACCESS_KEY_SECRET=xxx
+
+# 先准备账号配置（ak_env 指向你 export 的环境变量名，见第四节）
+cp accounts.example.json accounts.json              # 模板：prod 账号用 BAILIAN_AK_PROD/BAILIAN_SK_PROD
+export BAILIAN_AK_PROD=xxx
+export BAILIAN_SK_PROD=xxx
+python bailian_billing.py accounts                   # 确认账号与凭证是否就绪
 
 # 月总览（当月一共花了多少 / 按业务类型或模型拆）
 python bailian_billing.py overview --month 2026-12 --group-by MAAS_TYPE
@@ -100,8 +113,25 @@ python bailian_billing.py trend ... --account prod    # 指定账号
 python bailian_billing.py trend ... --all-accounts    # 所有账号一起拉，写进同一个账本
 ```
 
-账本 `ledger.csv` 列：`date, account, granularity, dimension, group_key, group_name, amount, pretax_amount, tax_amount, currency`。
-写入是**幂等**的：以 `(date, account, dimension, group_key)` 为主键覆盖更新，重复跑同一天不会重复记账（出账延迟导致的金额修正也会自动覆盖）。
+账本 `ledger.csv` 是**业务视角 9 列**：
+
+`channel, account, api_key, maas_type, name, granularity_name, period_label, amount, tax_amount`
+
+（渠道 / 账号 / Key / 业务类型 / 名称 / **数据口径** / **日期** / 金额 / 税）。
+`channel` 是渠道名（如「阿里云」），不是内部 source 代号。
+
+**数据口径 + 日期这两列必须看**：
+
+| 口径 | 日期列显示 | 含义 |
+|---|---|---|
+| `日数据` | `2026-12-04（当天数据）` | 只统计这一天 |
+| `月数据` | `2026-12（整月汇总，截止 2026-12-31）` | 整个月汇总，**不是** 12 月 1 日一天 |
+
+月记录的 `date` 存在当月 1 号只是存储约定，千万别把它当成「1 号的花费」。
+
+写入是**幂等**的：以 `(channel, account, api_key, maas_type, name, granularity_name, period_label)`
+为业务键。账本按「口径 + 日期」分行，不同天不会合并；同一键重复推送时累加。
+一批里同时有 `TOTAL` 和明细行时剔除 `TOTAL`（避免重复计钱），整批只有 `TOTAL` 时保留（推送默认口径要用）。
 
 其他选项：`--filter BASE_MODEL=qwen-max,qwen-plus`、`--top-num 20`、`--region`、`--include-history`、`--json`。
 
@@ -116,8 +146,8 @@ python bailian_billing.py trend ... --all-accounts    # 所有账号一起拉，
 ### 3.2.1 快速开始
 
 ```bash
-pip install -r requirements.txt
-pip install fastapi uvicorn httpx          # 看板与 API 需要
+pip install -r requirements.txt             # 含 fastapi / uvicorn / httpx
+# 部署到服务器时可用最小集：pip install -r requirements.deploy.txt
 
 # 1) 生成配置模板（config.json / accounts.json）
 python -m bailian_cost init
@@ -131,12 +161,8 @@ python -m bailian_cost collect --all-accounts --start 2026-12-01 --end 2026-12-1
 python -m bailian_cost serve --port 8000     # 打开 http://127.0.0.1:8000/
 ```
 
-没有凭证想先看效果，可以生成一份演示数据（`source=demo`，账号 `demo-*`，不会和真实数据混）：
-
-```bash
-python scripts/seed_demo.py --db data/demo.db --days 90
-BAILIAN_COST_DB_PATH=data/demo.db python -m bailian_cost serve
-```
+没有凭证时看板是空库（不预置任何演示账号/演示数据）。先在看板「系统设置 → 阿里云账号」里添加真实账号，
+或编辑 `accounts.json` 填好凭证，再点「立即采集」。
 
 ### 3.2.2 命令行
 
@@ -144,7 +170,7 @@ BAILIAN_COST_DB_PATH=data/demo.db python -m bailian_cost serve
 |---|---|
 | `init` | 生成 `config.json` / `accounts.json` 模板（`--force` 覆盖） |
 | `accounts` | 列出账号与凭证是否就绪 |
-| `collect` | 采集入库：`--start --end --granularity --dimensions --account/--all-accounts` |
+| `collect` | 采集入库：`--start --end --granularity --dimensions --account/--all-accounts`（不传 `--granularity` 时用 `config.json` 的 `granularity`） |
 | `query` | 看汇总：`--granularity DAY\|MONTH --start --end --account --dimension --json` |
 | `records` | 看明细分页：`--limit --offset --dimension --json` |
 | `export` | 导出明细：`--format csv\|jsonl --out out/cost.csv` |
@@ -175,6 +201,10 @@ GET /api/export?format=csv&start=...&end=...
 GET /api/records?start=...&end=...&limit=...
 ```
 
+> `/api/records` 是**明细视图**，默认隐藏 `TOTAL` 合计行与金额为 0 的记录，
+> 只列真实发生的费用；要拿全量行传 `exclude_total=false&exclude_zero=false`。
+> 看板总额、导出、推送不受这个过滤影响（它们走各自的口径）。
+
 接口清单见 [ARCHITECTURE.md 第 5 节](ARCHITECTURE.md)。
 
 ### 3.2.4 口径约定（防重复记账）
@@ -183,9 +213,89 @@ GET /api/records?start=...&end=...&limit=...
   同时采多个业务维度也不会把总额算重。
 - 按月查询优先用日记录汇总，没有日记录才用月记录。
 - 推送时默认只推口径维度（TOTAL 优先）与单一粒度（DAY 优先），返回值里的 `basis` 字段会写明实际口径；
-  想推维度明细就显式指定 `--dimension MAAS_TYPE`。
+  想推维度明细就显式指定 `--dimension API_KEY_DETAIL`。
+
+#### 3.2.4.1 明细维度：`API_KEY_DETAIL`（Key 模型明细）
+
+百炼接口**一次只能 groupBy 一个维度**。以前同时采 `MAAS_TYPE` + `BASE_MODEL` + `API_KEY_ID`，
+同一笔钱会被拆成三套互不对应的记录：
+
+```
+2026-12-01  业务类型  inference                        ¥0.02
+2026-12-01  基础模型  qwen3.7-text-embedding-flash     ¥0.02
+2026-12-01  API Key   9218410                          ¥0.02
+```
+
+看不出「这笔模型调用的钱是哪把 Key 花的、用的哪个模型」。现在默认采复合维度
+`API_KEY_DETAIL`，采集器按 `groupBy=API_KEY_ID → filter Key, groupBy=MAAS_TYPE →
+filter Key+类型, groupBy=BASE_MODEL` 逐层下钻，产出**一条记录同时带三层归属**：
+
+```
+2026-12-01  Key 模型明细  9218410 · 模型调用 · qwen3.7-text-embedding-flash   ¥0.02
+```
+
+- `group_key` 形如 `KeyID|业务类型|基础模型`，未细分到的层级留空（如 `sk-9||`）。
+- 下钻请求数 = `1 + Key 数 + (Key × 业务类型) 对数`，用 `max_drill_calls`（默认 60）兜底；
+  预算用尽时停在已知层级，并把差额补成 `||` 的「未拆分金额」记录，**不丢钱**。
+- 采集成功后会自动清理同 source + account 下旧版的 `MAAS_TYPE` / `BASE_MODEL` / `API_KEY_ID`
+  散落明细（返回体 `cleaned` 是清理条数）；`TOTAL` 行保留，由重新采集覆盖。
+- 只想看单一维度（例如只要 `API_KEY_ID`）时，`dimensions` 里单独配它即可，不会触发合并。
+
 
 ---
+
+### 3.2.5 首次初始化与可视化系统设置
+
+#### 首次初始化（创建管理员账户）
+
+首次打开看板（`http://<host>:<port>/`）时，系统检测到库里还没有任何管理员账户，
+会自动显示「初始化系统 · 创建管理员账户」页面：
+
+1. 填写管理员用户名（3~32 位字母/数字/下划线/点/短横线或中文）；
+2. 设置登录密码（至少 8 位）；
+3. 点击「创建管理员并进入」，创建成功后自动登录。
+
+说明：
+- 口令用 **PBKDF2-HMAC-SHA256 + 随机盐** 存储，Cookie 会话（HttpOnly）默认 7 天有效；
+- 初始化只允许执行一次，已初始化后 `POST /api/auth/setup` 会返回 403；
+- 免登录的只有 `/api/health`、`/api/auth/status`、`/api/auth/setup`、`/api/auth/login`、`/api/auth/logout`；其余 `/api/*` 都需要登录，未登录返回 401；
+- 登录失败 5 次（同一 IP+用户名，5 分钟窗口）会临时锁定。
+
+#### 可视化系统设置（顶栏「系统设置」）
+
+给管理员提供图形化配置界面，保存即写入 `config.json` / `accounts.json`（原子写、无需手动改文件）：
+
+| 标签页 | 可配置项 |
+|---|---|
+| 采集与存储 | `region`、`endpoint`、`locale`、`top_num`、默认 `granularity`、`data_start_date`、`max_span_days/months`、`max_drill_calls`、`dimensions`、`db_path`、`accounts_file`、`server.host/port`（重启生效） |
+| 阿里云账号 | 新增/编辑/删除账号、设为默认、一键「检查凭证」；支持环境变量 / AccessKey / aliyun profile / credentials.ini 四种凭证方式 |
+| 记账输出端 | 新增/编辑/删除 `sinks`（`csv` / `jsonl` / `stdout` / `webhook`，webhook 支持 URL、headers、timeout） |
+| 安全 | 查看当前管理员信息、修改登录密码（修改后其他设备需重新登录） |
+
+> **「默认采集粒度」怎么生效**：看板筛选区的粒度默认值来自它；点「立即采集」用的是
+> **筛选区当前选中的粒度**（可见、可临时改）。`POST /api/collect` 不传 `granularity`
+> 时也用这个配置值。CLI `collect` 同理：不传 `--granularity` 就取配置。
+
+接口一览（均需登录）：
+
+```
+GET    /api/auth/status             # {setup_required, authenticated, user}
+POST   /api/auth/setup              # 首次初始化：{username, password, password_confirm?}
+POST   /api/auth/login              # {username, password}
+POST   /api/auth/logout
+POST   /api/auth/password             # {old_password, new_password, new_password_confirm?}
+GET    /api/settings                # 配置视图（密钥/请求头自动脱敏为 ••••••）
+PUT    /api/settings                # {config: {...}} 更新采集/存储配置
+POST   /api/settings/accounts       # 新增或更新阿里云账号
+DELETE /api/settings/accounts/{name}
+POST   /api/settings/accounts/default   # {name}
+GET    /api/settings/accounts/check     # 检查各账号凭证是否可用
+POST   /api/settings/sinks          # 新增或更新记账输出端
+DELETE /api/settings/sinks/{name}
+```
+
+> 脱敏约定：GET 接口不会返回任何明文密钥（access_key_id/secret、security_token、webhook headers）；
+> 保存时字段值仍为掩码 `••••••` 表示「保持不变」，留空表示「清空」。
 
 ## 四、添加自己的阿里账号
 
@@ -227,12 +337,14 @@ aliyun ram --version 2015-05-01 AttachPolicyToUser --UserName bailian-billing \
 
 | # | 方式 | 配置 | 适合 |
 |---|---|---|---|
-| 1 | **环境变量** | `ALIBABA_CLOUD_ACCESS_KEY_ID` / `ALIBABA_CLOUD_ACCESS_KEY_SECRET`（或自定义名字，见 4.3） | 脚本/CI，最省事 |
+| 1 | **环境变量** | 账号里写 `ak_env`/`sk_env` 指向 `ALIBABA_CLOUD_ACCESS_KEY_ID` / `ALIBABA_CLOUD_ACCESS_KEY_SECRET`（或自定义名字，见 4.3） | 脚本/CI，最省事 |
 | 2 | **aliyun CLI 的 profile** | `~/.aliyun/config.json` 里的 `profiles`（支持 AK / STS / RAM Role / OIDC / CloudSSO 各种模式） | 本机多账号切换 |
 | 3 | **SDK 的 credentials.ini** | `~/.alibabacloud/credentials.ini`，或用 `ALIBABA_CLOUD_CREDENTIALS_FILE` 指定 | 老 SDK 习惯 |
 | 4 | **明文写进 accounts.json** | `access_key_id` / `access_key_secret` | 临时测试，**别提交到 git** |
 
-以上都不配时，脚本会用官方默认凭证链（环境变量 → CLI profile → credentials.ini → ECS RAM Role → `ALIBABA_CLOUD_CREDENTIALS_URI`）。
+> ⚠️ 账号必须**显式声明**用哪种凭证方式：写 `ak_env` / `sk_env` 指向你 export 的环境变量名，
+> 或写 `access_key_id` / `access_key_secret`，或 `profile`，或 `credentials_file`。
+> 都不会配时**直接报错**，不会偷偷用官方默认凭证链（环境变量 → CLI profile → ECS RAM Role…）去采集。
 
 **Windows（PowerShell）临时设置：**
 
@@ -273,7 +385,7 @@ aliyun configure --profile bailian-billing --mode AK \
 ### 4.3 accounts.json：一个文件管多个账号
 
 ```bash
-python bailian_billing.py accounts --init        # 生成 accounts.json 模板
+python bailian_billing.py accounts --init-accounts   # 生成 accounts.json 模板（空的，需自己填）
 python bailian_billing.py accounts               # 列出账号 + 凭证来源（不打印密钥）
 ```
 
