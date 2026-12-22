@@ -1,24 +1,73 @@
 {
-  "region": "cn-beijing",
-  "endpoint": null,
-  "locale": "zh-CN",
-  "top_num": 20,
-  "dimensions": ["MAAS_TYPE", "BASE_MODEL", "API_KEY_ID"],
-  "granularity": "DAY",
-  "data_start_date": "2026-04-01",
-  "max_span_days": 31,
-  "max_span_months": 12,
-  "db_path": "data/cost.db",
+  "db_path": "data/costhub.db",
   "accounts_file": "accounts.json",
-  "sinks": {
-    "csv": { "type": "csv", "path": "out/cost.csv" },
-    "jsonl": { "type": "jsonl", "path": "out/cost.jsonl" },
-    "erp": {
-      "type": "webhook",
-      "url": "https://your-accounting-system/api/costs",
-      "headers": { "Authorization": "Bearer YOUR_TOKEN" },
-      "timeout": 30
+  "archive_dir": "data/archive",
+
+  "granularity": "DAY",
+
+  "connector": {},
+  "connectors": {
+    "aliyun_bailian": {
+      "region": "cn-beijing",
+      "dimensions": ["MAAS_TYPE", "BASE_MODEL", "API_KEY_ID"]
     }
   },
+
+  "normalization": {
+    "base_currency": "CNY",
+    "default_currency": "CNY",
+    "default_account": "",
+    "amount_precision": 6,
+    "fx": {
+      "rates": {
+        "CNY": 1.0,
+        "USD": 7.1,
+        "EUR": 7.75,
+        "GBP": 9.05,
+        "JPY": 0.0475,
+        "HKD": 0.91,
+        "KRW": 0.0052,
+        "SGD": 5.3
+      }
+    },
+    "vendor_aliases": {
+      "modelstudio": "aliyun_bailian",
+      "aliyun-bailian": "aliyun_bailian",
+      "amazon": "aws"
+    },
+    "fee_type_aliases": {},
+    "category_aliases": {}
+  },
+
+  "hub": {
+    "archive": true,
+    "vendor_categories": {},
+    "reconcile_tolerance": 0.01,
+    "reconcile_tolerance_ratio": 0.001,
+    "spike_multiplier": 5.0,
+    "spike_min_samples": 5
+  },
+
+  "integrations": {
+    "excel": {
+      "enabled": true,
+      "path": "out/costhub.xlsx",
+      "sheet": "费用明细"
+    },
+    "personal": {
+      "enabled": false,
+      "path": "out/personal.csv"
+    },
+    "enterprise": {
+      "enabled": false,
+      "path": "out/enterprise.csv",
+      "cost_center": ""
+    },
+    "analytics": {
+      "enabled": true,
+      "path": "out/analytics.json"
+    }
+  },
+
   "server": { "host": "127.0.0.1", "port": 8000 }
 }

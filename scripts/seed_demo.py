@@ -1,12 +1,15 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""生成一份「演示数据」写入成本库，用来在没有真实凭证时预览看板。
+"""生成一份「演示数据」写入费用库，用来在没有真实凭证时预览看板。
 
     python scripts/seed_demo.py                # 写入 config.json 指定的库
     python scripts/seed_demo.py --db data/demo.db --days 90
 
-演示数据的 source 固定为 demo，看板/接口里可以按 source 过滤掉，
-不会和真实采集到的 modelstudio 数据混在一起（账号名也用 demo-* 前缀）。
+演示数据覆盖多个供应商与多种币种（CNY / USD），因此会真正跑一遍
+「第二层标准化（换算 + 统一口径）」和「第三层费用管理中心（去重 / 核对 / 分类）」。
+
+数据来源固定为 ``demo``，账号名用 ``demo-*`` 前缀，
+看板 / 接口里可以按 source 或 account 过滤掉，不会和真实采集的数据混在一起。
 """
 
 from __future__ import annotations
@@ -19,84 +22,103 @@ from datetime import date, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from bailian_cost.config import Config  # noqa: E402
-from bailian_cost.db import connect, count_records, upsert_records  # noqa: E402
-from bailian_cost.models import CostRecord  # noqa: E402
+from costhub.config import Config  # noqa: E402
+from costhub.core.models import RECORD_TYPE_DETAIL, RECORD_TYPE_TOTAL, RawRecord  # noqa: E402
+from costhub.hub import ExpenseHub  # noqa: E402
 
 SOURCE = "demo"
 
-MAAS_TYPES = [("inference", "模型调用"), ("training", "模型训练"), ("batch", "批量任务")]
-MODELS = ["qwen-max", "qwen-plus", "qwen-turbo", "deepseek-v3", "qwen-vl-max"]
-REGIONS = ["cn-beijing", "cn-shanghai", "ap-southeast-1"]
+# (vendor, connector, currency, 单日基准金额, 费用类型, 商品项前缀)
+VENDORS = [
+    ("aliyun_bailian", "aliyun_bailian", "CNY", 180.0, "usage", "qwen"),
+    ("deepseek", "deepseek", "CNY", 60.0, "usage", "deepseek-chat"),
+    ("openai", "openai", "USD", 25.0, "usage", "gpt-4o"),
+    ("aws", "aws", "USD", 40.0, "postpaid", "ec2"),
+    ("stripe", "stripe", "USD", 15.0, "subscription", "stripe-fee"),
+    ("saas", "saas", "USD", 30.0, "subscription", "saas-seat"),
+]
+
+# 每个供应商下的商品项
+ITEMS = {
+    "aliyun_bailian": ["qwen-max", "qwen-plus", "qwen-turbo", "qwen-vl-max"],
+    "deepseek": ["deepseek-chat", "deepseek-reasoner"],
+    "openai": ["gpt-4o", "gpt-4o-mini", "text-embedding-3-large"],
+    "aws": ["ec2", "s3", "cloudfront"],
+    "stripe": ["stripe-fee", "stripe-charge"],
+    "saas": ["saas-seat", "saas-usage"],
+}
+
+DIMENSIONS = ["MAAS_TYPE", "BASE_MODEL", "API_KEY_ID", "BUSINESS_REGION"]
 
 
-def build(days: int, accounts: list[str], seed: int = 7) -> list[CostRecord]:
+def build(days: int, accounts: list[str], seed: int = 7) -> list[RawRecord]:
+    """生成跨供应商、跨币种的原始记录（含每周期合计行）。"""
     rnd = random.Random(seed)
     today = date.today()
-    records: list[CostRecord] = []
+    records: list[RawRecord] = []
 
     for account in accounts:
-        for i in range(days):
-            d = today - timedelta(days=days - i)
-            base = 80 + rnd.random() * 120          # 每天的基础花费
-            total = round(base, 2)
-            tax = round(total * 0.06, 2)
-            pretax = round(total - tax, 2)
+        for vendor, connector, currency, base_daily, fee_type, _prefix in VENDORS:
+            for i in range(days):
+                d = today - timedelta(days=days - i)
+                total = round(base_daily * (0.6 + rnd.random() * 0.9), 2)
+                tax = round(total * 0.06, 2)
+                pretax = round(total - tax, 2)
 
-            # 周期合计（TOTAL 行）
-            records.append(
-                CostRecord(
-                    source=SOURCE, account=account, date=d.isoformat(),
-                    granularity="DAY", dimension="TOTAL", group_key="TOTAL",
-                    group_name="合计", amount=total, pretax_amount=pretax,
-                    tax_amount=tax, currency="CNY",
-                )
-            )
-
-            # MAAS_TYPE 拆解
-            weights = [rnd.uniform(0.5, 1.0) for _ in MAAS_TYPES]
-            s = sum(weights)
-            for (key, name), w in zip(MAAS_TYPES, weights):
-                amt = round(total * w / s, 2)
-                t = round(amt * 0.06, 2)
+                # 周期合计行（record_type=total），第三层用它做「核对」
                 records.append(
-                    CostRecord(
-                        source=SOURCE, account=account, date=d.isoformat(),
-                        granularity="DAY", dimension="MAAS_TYPE", group_key=key,
-                        group_name=name, amount=amt, pretax_amount=round(amt - t, 2),
-                        tax_amount=t, currency="CNY",
+                    RawRecord(
+                        connector=connector,
+                        vendor=vendor,
+                        account=account,
+                        occurred_at=d.isoformat(),
+                        amount=total,
+                        currency=currency,
+                        tax_amount=tax,
+                        pretax_amount=pretax,
+                        transaction_id=f"{connector}-{account}-{d.isoformat()}-TOTAL",
+                        fee_type=fee_type,
+                        item="合计",
+                        granularity="DAY",
+                        record_type=RECORD_TYPE_TOTAL,
+                        dimensions={"MAAS_TYPE": "total"},
+                        raw={"demo": True},
                     )
                 )
 
-            # BASE_MODEL 拆解
-            weights = [rnd.uniform(0.3, 1.5) for _ in MODELS]
-            s = sum(weights)
-            for m, w in zip(MODELS, weights):
-                amt = round(total * w / s, 2)
-                t = round(amt * 0.06, 2)
-                records.append(
-                    CostRecord(
-                        source=SOURCE, account=account, date=d.isoformat(),
-                        granularity="DAY", dimension="BASE_MODEL", group_key=m,
-                        group_name=m, amount=amt, pretax_amount=round(amt - t, 2),
-                        tax_amount=t, currency="CNY",
+                # 明细行：把合计拆到若干商品项
+                items = ITEMS.get(vendor, ["item"])
+                weights = [rnd.uniform(0.3, 1.6) for _ in items]
+                total_w = sum(weights)
+                for item, w in zip(items, weights):
+                    amt = round(total * w / total_w, 2)
+                    t = round(amt * 0.06, 2)
+                    records.append(
+                        RawRecord(
+                            connector=connector,
+                            vendor=vendor,
+                            account=account,
+                            occurred_at=d.isoformat(),
+                            amount=amt,
+                            currency=currency,
+                            tax_amount=t,
+                            pretax_amount=round(amt - t, 2),
+                            transaction_id=f"{connector}-{account}-{d.isoformat()}-{item}",
+                            fee_type=fee_type,
+                            item=item,
+                            quantity=rnd.randint(100, 9999),
+                            unit="次",
+                            granularity="DAY",
+                            record_type=RECORD_TYPE_DETAIL,
+                            dimensions={
+                                "BASE_MODEL": item,
+                                "BUSINESS_REGION": rnd.choice(
+                                    ["cn-beijing", "cn-shanghai", "ap-southeast-1"]
+                                ),
+                            },
+                            raw={"demo": True},
+                        )
                     )
-                )
-
-            # 地域拆解
-            weights = [rnd.uniform(0.2, 1.0) for _ in REGIONS]
-            s = sum(weights)
-            for rg, w in zip(REGIONS, weights):
-                amt = round(total * w / s, 2)
-                t = round(amt * 0.06, 2)
-                records.append(
-                    CostRecord(
-                        source=SOURCE, account=account, date=d.isoformat(),
-                        granularity="DAY", dimension="BUSINESS_REGION", group_key=rg,
-                        group_name=rg, amount=amt, pretax_amount=round(amt - t, 2),
-                        tax_amount=t, currency="CNY",
-                    )
-                )
     return records
 
 
@@ -113,17 +135,21 @@ def main() -> int:
 
     cfg = Config.load(args.config)
     db_path = args.db or cfg.db_path
-    recs = build(args.days, args.accounts)
+    records = build(args.days, args.accounts)
 
-    conn = connect(db_path)
+    hub = ExpenseHub(db_path=db_path, config=cfg.data)
     try:
-        n = upsert_records(conn, recs)
-        total = count_records(conn)
+        result = hub.import_records(records, source=SOURCE, account=",".join(args.accounts))
     finally:
-        conn.close()
+        hub.close()
 
-    print(f"演示数据写入 {db_path}：本次 {n} 条，库中共 {total} 条")
-    print(f"source={SOURCE}，账号={', '.join(args.accounts)}，天数={args.days}")
+    print(f"演示数据写入 {db_path}")
+    print(f"  原始记录 {result.raw_count} 条 -> 标准化 {result.expense_count} 条")
+    print(f"  新增 {result.inserted} / 更新 {result.updated} / 去重丢弃 {result.duplicates}")
+    print(f"  金额合计 {result.amount_base:.2f} {result.base_currency}（仅明细口径）")
+    print(f"  核对 {result.reconciliations} 次（不一致 {result.reconcile_mismatch}）"
+          f"，异常 {result.anomalies} 条")
+    print(f"  source={SOURCE}，账号={', '.join(args.accounts)}，天数={args.days}")
     return 0
 
 

@@ -1,170 +1,421 @@
-# 架构说明（bailian_cost）
+# CostHub 架构说明
 
-一个「多源成本归集 → 集中展示 → 对接记账系统」的模块化实现。
+四层架构：**连接器 → 标准化 → 费用管理中心 → 业务出口**。
+一条数据从外部 API 走到记账系统，中间要穿过四层，每层只有一个职责。
 
 ```
-                 ┌─────────────────────────────────────────────┐
-  百炼 OpenAPI    │            bailian_cost                      │
-  ───────────►   │                                             │
-                 │  collectors/  ──►  CostRecord  ──►  db.py     │
-  账单 CSV/       │  (可插拔)              (统一模型)   (SQLite) │
-  其它云 ───────► │                                             │
-                 │      ▲                        │              │
-                 │      │                        ▼              │
-                 │  services/collect.py    services/query.py    │
-                 │  (编排/多账号)           (看板口径)            │
-                 │                                │              │
-                 │                                ▼              │
-                 │                       api/app.py (FastAPI)    │
-                 │                                │              │
-                 │                    ┌───────────┴──────────┐   │
-                 │                    ▼                      ▼   │
-                 │          web/static (看板)        accounting/   │
-                 │          原生 JS + ECharts        (记账输出端) │
-                 └─────────────────────────────────────────────┘
+        ┌────────────────────────────────────────────────────────────┐
+        │ 外部世界                                                   │
+        │  百炼 OpenAPI · DeepSeek · OpenAI · AWS · Stripe · SaaS账单  │
+        └───────────────┬────────────────────────────────────────────┘
+                        │  HTTP / 本地文件
+        ┌───────────────▼────────────────────────────────────────────┐
+ L1     │  costhub/connectors/                                      │
+        │  aliyun_bailian · deepseek · openai · aws · stripe · saas  │
+        │  职责：把厂商响应翻译成 RawRecord，原样保留 raw 字段         │
+        └───────────────┬────────────────────────────────────────────┘
+                        │  RawRecord（厂商原样）
+        ┌───────────────▼────────────────────────────────────────────┐
+ L2     │  costhub/normalization/                                   │
+        │  pipeline · rules · currency · timeparse · taxonomy        │
+        │  职责：统一币种/时间/金额/供应商/费用类型/交易编号           │
+        │        RawRecord → Expense                                 │
+        └───────────────┬────────────────────────────────────────────┘
+                        │  Expense（统一口径）
+        ┌───────────────▼────────────────────────────────────────────┐
+ L3     │  costhub/hub/                                              │
+        │  service(编排) · dedup · reconcile · anomaly · classify   │
+        │  archive · db(SQLite) · query                              │
+        │  职责：去重、核对、异常检测、费用分类、落库、账单归档          │
+        └───────┬───────────────────────────────┬────────────────────┘
+                │                               │
+        ┌───────▼──────────────┐      ┌─────────▼────────────────────┐
+ L4     │ costhub/integrations/ │      │ costhub/api/  costhub/cli.py │
+        │ personal · enterprise │      │ FastAPI 看板 + CLI          │
+        │ excel · api · analytics│     │ costhub/web/static/ 看板前端  │
+        └───────────────────────┘      └─────────────────────────────┘
 ```
+
+图中箭头表示数据流。采集时，`ExpenseHub.collect()` 调用连接器，再把原始记录交给标准化器。
+投递时，CLI 或 HTTP 入口从 Hub 取得费用，再调用出口的 `deliver()`。
+入口和看板属于交互界面，`integrations/` 承担第四层的投递职责。
+项目内导入方向见[编码规范](AGENTS.md)，由 `tests/test_architecture.py` 递归检查。
+
+---
 
 ## 1. 分层与职责
 
 | 层 | 目录 | 职责 | 关键约束 |
 |---|---|---|---|
-| 采集层 | `bailian_cost/collectors/` | 跟外部系统打交道，把原始响应翻译成 `CostRecord` | 每个数据源一个模块；只在这里出现厂商 API |
-| 模型层 | `bailian_cost/models.py` | `CostRecord` 统一数据结构、维度字典、账本字段 | 全系统唯一的数据形状 |
-| 存储层 | `bailian_cost/db.py` | SQLite 落库、幂等 upsert、采集日志 | 唯一键 `(source, account, date, granularity, dimension, group_key)` |
-| 服务层 | `bailian_cost/services/` | `collect.py` 编排多账号采集；`query.py` 看板口径聚合 | 看板与记账都从这里取数，口径一致 |
-| 输出层 | `bailian_cost/accounting/` | 把记录送到记账系统（csv / jsonl / stdout / webhook） | 统一 `push(records, context)` 接口 + 幂等键 |
-| 接口层 | `bailian_cost/api/app.py` | FastAPI：看板查询接口 + 采集/推送接口 | 只做参数校验与编排，不含业务口径 |
-| 展示层 | `bailian_cost/web/static/` | 看板前端（原生 JS，无构建步骤） | 只依赖 `/api/*` 契约 |
-| 命令行 | `bailian_cost/cli.py` | init / collect / query / records / export / push / serve | 与 API 共用同一套服务层 |
+| L1 连接器 | `costhub/connectors/` | 跟外部系统打交道，翻译成 `RawRecord` | 只有这一层出现厂商 API / 签名算法；原始响应进 `raw` 不改写 |
+| L2 标准化 | `costhub/normalization/` | `RawRecord` → `Expense`，统一六项口径 | 负责换算、归一和调用内核生成去重键，后续业务分类由 Hub 完成 |
+| L3 费用管理中心 | `costhub/hub/` | 去重、核对、异常检测、分类、落库、归档 | 唯一的口径来源；看板和业务出口都从这里取数 |
+| L4 业务出口 | `costhub/integrations/` | 把 `Expense` 送到记账系统 / Excel / API / 报表 | 只依赖 `core`；幂等推送；不碰数据库 |
+| 内核 | `costhub/core/` | `RawRecord` / `Expense` 模型、注册表、错误类型 | 零依赖，任何层都可 import |
+| 接口 | `costhub/api/`, `costhub/cli.py` | HTTP / 命令行编排 | 只做参数校验与编排，不含业务口径 |
+| 展示 | `costhub/web/static/` | 看板前端（原生 JS + ECharts，无构建步骤） | 只依赖 `/api/*` 契约 |
+
+### 数据模型
+
+| 模型 | 层 | 定位 |
+|---|---|---|
+| `RawRecord` | L1 出口 / L2 入口 | 厂商原样数据。`raw` 字段留全量原始响应。 |
+| `Expense` | L2 出口 / L3 入口 / L4 入口 | 统一口径数据。全系统唯一的数据形状。 |
+
+`Expense` 的关键字段：
+
+```
+transaction_id   厂商交易编号（缺失时合成）
+dedup_key        幂等键 = sha256("txn|<source>|<transaction_id>")[:32]
+source           数据来源（连接器名）
+vendor           统一供应商
+account          账号名
+occurred_at      带时区的发生时刻
+period           周期键：DAY=2026-12-01，MONTH=2026-12-01
+granularity      DAY | MONTH
+record_type      detail（明细）| total（厂商合计行）
+amount           原币金额
+currency         原币币种
+exchange_rate    原币 → 基准币的汇率
+amount_base      折算到基准币的金额
+base_currency    基准币（默认 CNY）
+tax_amount / pretax_amount
+fee_type         统一费用类型
+category         费用分类
+item             费用项 / 商品项
+quantity / unit
+dimensions       厂商维度字典（原样保留）
+flags            标准化过程中的标记（金额缺失、交易编号合成……）
+raw              原始响应
+```
+
+---
 
 ## 2. 数据流
 
-1. **采集**：`services/collect.py` 解析 `accounts.json` → 为每个账号解析凭证 →
-   交给 `collectors/` 里对应的采集器 → 采集器返回 `CostRecord` 列表。
-2. **归一化**：采集器内部固定产出两类行：
-   - `dimension='TOTAL'`：每个周期一条，是「总额」的**唯一来源**；
-   - `dimension=<业务维度>`：周期内的分组明细。
-3. **落库**：`db.upsert_records()` 按唯一键 upsert。
-   重复采集同一天不会产生重复行；出账延迟带来的金额修正会**覆盖**旧值。
-4. **聚合**：`services/query.py` 负责所有看板数字（总额、账号、维度、趋势、明细）。
-5. **输出**：`accounting/` 的 sink 把记录按账本字段推给记账系统。
+### 2.1 采集（`ExpenseHub.collect`）
 
-## 3. 三条口径约定（重要）
+```
+1. L1  连接器.collect(start, end, granularity, dimensions)
+          └─► [RawRecord, RawRecord, ...]
+2. L2  Normalizer.normalize_many(raw_records)
+          └─► [Expense, Expense, ...]      换算 + 归一 + 生成 dedup_key
+3. L3  dedup_expenses(expenses)           批内去重
+4. L3  classify_all(expenses, mark=True)   费用分类
+5. L3  upsert_expenses(conn, expenses)     幂等落库（UNIQUE(dedup_key) + ON CONFLICT DO UPDATE）
+6. L3  reconcile_expenses(expenses)        对账 → _record_reconciliations() → reconciliations 表
+7. L3  detect_anomalies(expenses)         异常检测 → _record_anomalies() → anomalies 表
+8. L3  archive_raw_records / archive_expenses   账单归档（JSONL + archives 表）
+9. L3  金额合计（仅 record_type='detail'）
+```
 
-1. **总额只认 TOTAL 行。** 库里没有 TOTAL 行时，退化为「各维度里合计最大的那个维度」。
-   这样即使同时采集 MAAS_TYPE / BASE_MODEL / API_KEY_ID 多个维度，总额也不会被重复累加。
-2. **按月查询优先用 DAY 记录汇总成月**；没有 DAY 记录才用 MONTH 记录。
-   避免同一个月被日明细和月汇总各算一次。
-3. **推送到记账系统时**（`/api/push` 与 `cli push`）默认：
-   - 维度未指定 → 取口径维度（TOTAL 优先）；
-   - 粒度未指定 → 优先 DAY，没有 DAY 才用 MONTH。
+`ExpenseHub.import_records` 是同一套后半段流水线，只是把第 1 步换成「外部已经拿好的
+`RawRecord` 列表」——离线账单文件、演示数据、测试都走这条路。两条路径都会写
+`reconciliations` 和 `anomalies`。
 
-   结果写进返回体的 `basis` 字段，记账系统可以据此校验。
-   需要按维度推明细时显式传 `dimension=MAAS_TYPE`。
+### 2.2 出口
 
-> 明细导出（`/api/export`、`cli export`）默认导出**全部行**（含 TOTAL 行与各维度行），
-> 它是给人看的明细表；直接拿去求和会重复，接入前请用 `--dimension` / `--granularity` 收窄。
+```
+Expense[]  ──►  Integration.deliver(expenses, context)
+                   ├─ split_new()      按 sidecar state 过滤已推送的 dedup_key
+                   ├─ 写产物（CSV / xlsx / JSON / HTTP）
+                   └─ save_delivered() 记下新推的 dedup_key
+```
+
+幂等键落在输出文件旁边的 `<path>.state.json`。文件损坏或缺失时按「什么都没推过」处理，
+宁可重推也不静默丢数据。
+
+---
+
+## 3. 口径约定
+
+这几条是整套设计的地基，**改任何聚合逻辑之前先读**。
+
+### 3.1 明细与合计分离
+
+老版本用 `dimension == 'TOTAL'` 造一条伪合计行，和维度明细混在同一张表里。
+采多个维度时总额会被重复计入——这就是 double count 的根源。
+
+新模型用 `record_type` 显式区分：
+
+| `record_type` | 含义 | 参与汇总？ | 参与对账？ |
+|---|---|---|---|
+| `detail` | 明细行 | ✅ 是 | ✅ 是（作为被核对的一方） |
+| `total` | 厂商给的周期合计 | ❌ **否** | ✅ 是（作为权威总额） |
+
+所有 `summary` / `by_period` / `trend` 默认只算 `detail`。
+
+### 3.2 粒度隔离
+
+DAY 和 MONTH 是**两套独立数据**，任何时候都不能把两者加在一起。
+
+同一个日历月，DAY 行的 `period` 是 `2026-12-05`，MONTH 行的 `period` 是
+`2026-12-01`——两条不同的行，不是同一行的两种写法。
+
+#### 两套粒度语义
+
+代码里有两套**不一样**的粒度参数，别用混：
+
+| 语义 | 在哪 | `granularity=""`（留空） | `granularity="DAY"` / `"MONTH"` |
+|---|---|---|---|
+| **「想要」语义**（自动回退） | `summary()` / `by_period()` / `trend()` / `top_items()` | 按缺省规则选一套 | 指定的那套**不存在**时自动回退到另一套 |
+| **「硬过滤」语义** | `records()` / `export_rows()` / `count_records()` | DAY 和 MONTH **都返回** | 严格只返回那一个粒度 |
+
+「想要」语义下 `_pick_granularity()` 的规则：
+
+- 要 MONTH：库里有 MONTH 就用 MONTH；只有 DAY 就把 DAY **上卷**成 MONTH
+  （`substr(period,1,7) || '-01'`），**不是**把 DAY 行和 MONTH 行相加；
+- 要 DAY：库里有 DAY 就用 DAY；只有 MONTH 就用 MONTH。
+
+返回的 `granularity` 标签有三种可能：`"DAY"` / `"MONTH"` / `"DAY->MONTH"`
+（最后一种表示「库里只有日明细，本次按月上卷统计」）。
+
+对账（`reconcile`）**始终在一个粒度内比较**，`(source, account, period, granularity)`
+是分组键——DAY 与 MONTH 放一起比必然对不上，那正是老版本 double count 的根源。
+
+#### 各层怎么用
+
+| 层 | 位置 | 规则 |
+|---|---|---|
+| L3 查询 | `hub/query.py` → `_pick_granularity()` / `_resolve_granularity()` | 「想要」语义 |
+| L3 分页 | `hub/query.py` → `count_records()` | 硬过滤语义 |
+| L3 CLI | `costhub/cli.py` → `_add_granularity_filter()` | 只挂在 `records` / `export` / `push` 上 |
+| L4 出口 | `integrations/base.py` → `pick_granularity()` | 聚合前先定一套，另一套不计入 |
+
+`summary` 自己注册了 `--granularity`（默认值 `DAY`），所以 `_add_granularity_filter()`
+**不能**放进通用过滤器 `_add_filters()`——那会触发 argparse 的同名参数冲突。
+
+#### 看板的口径一致性
+
+看板是「同一屏只讲一套口径」的典型场景：
+
+1. `GET /api/summary?granularity=MONTH` —— 「想要」语义，可能回退；
+2. 返回体里的 **`granularity_rows`** 是**实际参与统计的行粒度**
+   （`DAY` 或 `MONTH`），`granularity` 只是标签（可能是 `DAY->MONTH`）；
+3. `GET /api/records?granularity=<granularity_rows>&record_type=<summary 的 record_type>`
+   —— **硬过滤**，明细表与 KPI 同源同口径。
+
+第三步不能省。少了它，`/api/records` 的 `granularity=""` 会把 DAY 和 MONTH **都返回**，
+看板就会出现「KPI 算了月、明细表里却混着日明细」的错位。
+
+导出（`/api/export`）和推送（`/api/push`）也要带上同一组参数，
+否则用户从看板点「导出 / 推送」，拿到的却是另一套数据。
+
+#### 分页 total 的坑
+
+`/api/records` 的 `total` 必须用 `hub.count_records()`，**不能**拿
+`summary()["count"]` 顶替。两者口径不同：`summary()` 默认只算 `detail` 行、
+只算一个粒度；`count_records()` 与 `records()` 用**同一组过滤条件**。
+否则会出现「total 和 items 对不上」。
+
+#### 第四层的粒度纪律
+
+第四层拿到的可能是一批 DAY + MONTH 混合的数据。任何聚合之前必须先决定用哪套：
+
+- `analytics` —— `pick_granularity()` 定一套，合计只算这套；另一套的条数记在
+  `summary.excluded_other_granularity`，各粒度各自的金额列在 `by_granularity`，
+  读者能看到自己漏了什么；
+- `excel` —— 粒度是聚合键的一部分（`(粒度, 期间, 供应商, 分类)`），
+  **合计行按粒度各出一行**，两套的金额不可相加；
+- `personal` / `enterprise` —— 行里带「粒度」列，否则月度行和 1 号的日明细长得一样；
+- `api` —— 按粒度**拆成多个批次**发出去，每个报文只含一种粒度，
+  并在报文头写明 `granularity`，接收方各自汇总不会翻倍。
+
+### 3.3 币种
+
+```
+amount_base = amount × exchange_rate
+```
+
+- `exchange_rate` = 「1 单位原币 = 多少基准币」，由 `normalization.fx.rates` 决定。
+- 汇总、排序、占比一律用 `amount_base`。
+- **税额和不含税金额在汇总时同样要乘 `exchange_rate`**——只折算主金额、税额直接相加是常见的错误。
+
+### 3.4 去重键
+
+```
+有 transaction_id：  sha256("txn|" + source + "|" + transaction_id)[:32]
+无 transaction_id：  sha256("biz|" + source + "|" + account + "|" + period + "|"
+                              + granularity + "|" + record_type + "|" + item + "|"
+                              + currency + "|" + dimensions)[:32]
+```
+
+`source` 参与哈希，所以不同供应商的同一个 `transaction_id` 不会互相覆盖。
+
+业务字段哈希里**包含币种**：同一个周期、同一个条目如果分别以 CNY 和 USD 上报，
+它们是两笔不同的消费，不能因为业务字段相同就互相覆盖。
+
+厂商没给 `transaction_id` 时，按同样的口径合成一个（`normalize/pipeline.py`）：
+
+```
+transaction_id = connector + "-" + sha256(
+    connector | account | period | granularity | record_type | item | currency | dimensions
+)[:24]
+```
+
+- 参与哈希的只有**业务字段**，不含随机数、时间戳、集合遍历顺序——同一份输入永远得到同一个编号。
+- `dimensions` 按键排序后再拼，维度顺序不同不影响结果。
+- `currency` 参与哈希：币种变了就是另一笔消费。
+- 展示型字段（如百炼趋势里的 `percentage` 占比）**不进入** `dimensions`，不参与身份。
+- 合成的行会在 `flags` 里标记 `transaction_id_synthesized`。
+
+SaaS 固定订阅的交易编号额外带账号段：`saas-{应用}-{账号}-fixed-{周期}`，
+避免同一个订阅在多个账号下互相覆盖。
+
+### 3.5 对账
+
+在**同一个** `(source, account, period, granularity)` 内：
+
+```
+total_amount_base  ==  Σ detail_amount_base   →  ok
+|差额| ≤ tolerance  或  相对差 ≤ tolerance_ratio  →  ok（容差内）
+否则                                                →  mismatch
+有 detail 无 total                                →  missing_total
+```
+
+`hub.reconcile_tolerance` 默认 `0.01`，`hub.reconcile_tolerance_ratio` 默认 `0.001`。
+
+---
 
 ## 4. 扩展点
 
-### 4.1 接入新的数据源（采集器）
+| 想加什么 | 改哪里 | 怎么加 |
+|---|---|---|
+| 新数据源 | `costhub/connectors/new.py` | 继承 `BaseConnector`，实现 `collect()`，声明元数据/凭证解析，用 `@register("name")` 注册 |
+| 新供应商别名 | 连接器类 `vendor_aliases`，或 `config.json` → `normalization.vendor_aliases` | 不用改共享词典 |
+| 新汇率 | `config.json` → `normalization.fx.rates` | 不用改代码 |
+| 新费用分类 | `costhub/core/models.py` → `CATEGORIES` + `costhub/hub/classify.py` → `KEYWORD_RULES`（连接器默认分类可用 `default_category` 声明，`hub.vendor_categories` 可按 vendor 覆盖） | 分类枚举仍需改 core；单平台默认分类不用 |
+| 新业务出口 | `costhub/integrations/new.py` | 继承 `BaseIntegration`，实现 `deliver()`，`@register("name")` 注册 |
+| 新看板接口 | `costhub/api/app.py` | 加路由，口径一律调 `hub` 层 |
+| 新 CLI 命令 | `costhub/cli.py` | 加子命令 + `HANDLERS` 注册 |
+
+### 连接器契约
 
 ```python
-from bailian_cost.collectors.base import BaseCollector, register
-from bailian_cost.models import CostRecord
+class BaseConnector:
+    name: str          # 注册名，同时是 Expense.source
+    vendor: str        # 统一供应商
+    label: str         # 中文名，出现在 connectors 列表里
+    supports_dimensions: bool
+    default_options: dict          # 连接器专属默认参数（替代全局百炼默认值）
+    default_dimensions: list       # 未指定维度时的默认采集维度
+    capabilities: dict             # 粒度 / 是否输出合计 / 记录种类 / 数据起始日
+    vendor_aliases: dict           # 厂商标识 -> 统一 vendor code
+    dimension_catalog: list        # 该平台支持的维度词典
+    default_category: str          # 该平台默认费用分类
+    credential_fields: list        # 凭证字段名（展示用，不含值）
+    requires_credentials: bool
 
-@register("bssopenapi")            # 阿里云费用中心
-class BssCollector(BaseCollector):
-    name = "bssopenapi"
+    @classmethod
+    def resolve_credentials(cls, spec: dict, name: str = "") -> dict: ...
 
-    def collect(self, start, end, granularity="DAY", dimension=None):
-        return [CostRecord(source="bssopenapi", account=self.account, date=...,
-                           granularity=granularity, dimension="TOTAL",
-                           group_key="TOTAL", group_name="合计",
-                           amount=..., currency="CNY")]
+    def collect(self, start, end, granularity="DAY", dimensions=None) -> Iterable[RawRecord]: ...
 ```
 
-在 `bailian_cost/collectors/__init__.py` 里 import 一下即可生效；
-上层服务、API、看板不需要任何改动。
+`@register` 会把连接器声明的供应商词典、别名、维度词典与默认分类登记到 `core`，
+`/api/meta` 可直接展示；新增平台不需要改 `core/models.py` 的共享词典表。
+账号配置的选项合成顺序（低到高）：连接器 `default_options` →
+`config.json` 的 `connectors.<name>` → 账号里的非凭证字段。旧版全局 `connector`
+分节与顶层连接器键只对 `aliyun_bailian` 保留兼容。凭证由
+`BaseConnector.resolve_credentials` 按 `connector` 委托给对应插件解析，
+`accounts.py` 不再按凭证字段猜平台。
 
-### 4.2 接入新的记账系统（输出端）
+凭证通过 `self.resolve_secret("api_key", "token")` 取，优先级：
+明文字段 → 环境变量（`{name}_env` 指定的名字，或同名大写变量）→ 报错。
+**连接器里不允许出现 `print` 密钥、也不允许把密钥塞进 `raw`。**
+
+### 业务出口契约
 
 ```python
-from bailian_cost.accounting.base import BaseSink, register
+class BaseIntegration:
+    name: str
+    label: str
 
-@register("erp")
-class ErpSink(BaseSink):
-    def push(self, records, context=None):
-        ...   # 返回 {"ok": True, "pushed": len(records), ...}
+    def deliver(self, expenses: List[Expense], context: Dict[str, Any]) -> Dict[str, Any]: ...
 ```
 
-之后在 `config.json` 的 `sinks` 段里加一项即可（`{"erp": {"type": "erp", ...}}`），
-看板的「推送目标」下拉会自动出现它。
+返回 `{"ok": bool, "count": int, "skipped": int, ...}`。
+推荐用基类提供的 `split_new()` / `load_delivered()` / `save_delivered()` 实现幂等。
 
-### 4.3 接入新的维度
+---
 
-百炼支持 `MAAS_TYPE / BASE_MODEL / API_KEY_ID / WORKSPACE_ID / FEE_TYPE /
-CHARGE_TYPE / BUSINESS_REGION / SERVICE_SITE / ARTICLE_CODE`。
-在 `models.py` 的 `DIMENSIONS` 里补上中文名即可，看板会自动显示。
+## 5. 存储
 
-## 5. HTTP 接口契约
+SQLite（WAL 模式），单文件，默认 `data/costhub.db`。
+
+| 表 | 用途 | 唯一键 |
+|---|---|---|
+| `expenses` | 标准化后的费用明细 | `UNIQUE(dedup_key)` |
+| `reconciliations` | 对账结果 | `UNIQUE(source, account, period, granularity)` |
+| `anomalies` | 异常检测结果 | 无（按 `dedup_key + kind` 覆盖写） |
+| `archives` | 账单归档清单 | 无 |
+| `runs` | 采集日志 | 无 |
+
+写库统一走 `INSERT ... ON CONFLICT(dedup_key) DO UPDATE`，所以：
+
+- 重复采集 → 行数不变，金额更新（出账延迟 / 退款 / 重算自动修正）；
+- 不会因为多采几次而膨胀。
+
+归档文件按 `来源/账号/日期` 分桶写成 JSONL，放在 `archive_dir`，
+一份原始（`raw`）、一份标准化（`normalized`）。
+
+---
+
+## 6. HTTP API
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/health` | 状态、记录数、库路径、最后采集时间 |
-| GET | `/api/meta` | 账号、维度、粒度、已配置输出端、采集器、数据区间 |
-| GET | `/api/summary` | 汇总：总额 / 分账号 / 分维度 / 趋势序列 |
-| GET | `/api/records` | 明细分页（`limit` ≤ 5000，`offset`，`sort`） |
-| GET | `/api/export` | `format=csv\|jsonl` |
-| POST | `/api/collect` | 触发采集：`{accounts, start, end, granularity, dimensions}` |
-| POST | `/api/push` | 推送记账：`{sink, start, end, account, dimension, source, granularity}` |
+| GET | `/api/health` | 健康检查、库路径、最后采集时间 |
+| GET | `/api/meta` | 账号、连接器、业务出口、供应商、分类、维度、日期范围 |
+| GET | `/api/summary` | 汇总：KPI + 趋势 + 按供应商/账号/分类拆分 |
+| GET | `/api/records` | 明细分页 |
+| GET | `/api/export` | 导出 CSV / JSONL |
+| GET | `/api/reconcile` | 对账结果 |
+| GET | `/api/anomalies` | 异常列表 |
+| GET | `/api/archives` | 归档清单 |
+| POST | `/api/collect` | 触发采集 |
+| POST | `/api/push` | 推送到业务出口 |
 
-看板前端在 `/`，静态资源在 `/static`。
+`/api/summary` 除了新字段，还保留了一组**兼容旧看板**的别名键
+（`series` / `total` / `currency` / `by_dimension`），
+这样老前端不用改也能跑。
 
-## 6. 配置
+`/api/meta` 只返回连接器和业务出口的**元信息**（名字、label、必填参数），
+**绝不下发密钥**。
 
-`config.json`（模板见 `config.example.json`）：
+### 粒度参数
 
-```json
-{
-  "region": "cn-beijing",
-  "dimensions": ["MAAS_TYPE", "BASE_MODEL", "API_KEY_ID"],
-  "db_path": "data/cost.db",
-  "accounts_file": "accounts.json",
-  "sinks": {
-    "csv":  { "type": "csv",  "path": "out/cost.csv" },
-    "jsonl":{ "type": "jsonl","path": "out/cost.jsonl" },
-    "erp":  { "type": "webhook", "url": "https://erp/api/costs",
-              "headers": { "Authorization": "Bearer ..." }, "timeout": 30 }
-  },
-  "server": { "host": "127.0.0.1", "port": 8000 }
-}
+| 端点 | 参数 | 语义 |
+|---|---|---|
+| `/api/summary` | `granularity` | 「想要」语义（`DAY` / `MONTH`，缺省 `DAY`，没有就回退）；返回体里的 `granularity_rows` 是实际行粒度 |
+| `/api/records` | `granularity` | 硬过滤（留空 = DAY + MONTH 都给） |
+| `/api/export` | `granularity` | 硬过滤（同上） |
+| `/api/push` | `granularity`（请求体） | 硬过滤：只投递该粒度的费用 |
+
+`/api/records` 返回的 `total` 由 `hub.count_records()` 计算，
+与 `items` 用**同一组过滤条件**（详见 §3.2「分页 total 的坑」）。
+
+---
+
+## 7. 从旧库迁移
+
+```bash
+python -m costhub migrate
 ```
 
-也可用环境变量覆盖关键项：
-`BAILIAN_COST_DB_PATH / REGION / ENDPOINT / LOCALE / TOP_NUM / ACCOUNTS_FILE /
-GRANULARITY / DATA_START_DATE / DIMENSIONS`。
+| 旧（`cost_records`） | 新（`expenses`） |
+|---|---|
+| `dimension == 'TOTAL'` 的伪合计行 | `record_type='total'` |
+| 其余行 | `record_type='detail'` |
+| `amount` + `currency` | `amount` + `currency` + `exchange_rate` + `amount_base` |
+| `(source, account, date, granularity, dimension, group_key)` 唯一键 | `dedup_key` 唯一键 |
+| `group_key` | `item` + `dimensions` |
 
-## 7. 目录一览
+迁移只读老表、只写新表，可重复执行。
 
-```
-bailian_cost/
-├── __init__.py
-├── __main__.py
-├── cli.py                  # 命令行入口
-├── config.py               # 配置与模板
-├── db.py                   # SQLite 存储层
-├── models.py               # CostRecord / 维度字典 / 账本字段
-├── accounting/
-│   ├── base.py             # Sink 基类 + 注册表 + 幂等键
-│   └── sinks.py            # csv / jsonl / stdout / webhook
-├── collectors/
-│   ├── base.py             # Collector 基类 + 注册表
-│   └── modelstudio.py      # 百炼账单采集器（唯一调 API 的地方）
-├── services/
-│   ├── collect.py          # 多账号采集编排
-│   └── query.py            # 看板口径聚合
-├── api/
-│   └── app.py              # FastAPI 应用
-└── web/static/             # 看板前端（原生 JS）
-```
+### 7.1 库结构版本
+
+`expenses` 表用 `CREATE TABLE IF NOT EXISTS` 直接建出，**不做版本化升级**——
+本项目目前没有需要保留的历史数据，旧结构直接删库重建即可（账单随时可重新采集）。
+因此库里没有 `dedup_key_aliases` 之类的迁移辅助表，业务出口的 sidecar 状态
+（`*.state.json`）也不需要改写旧键。

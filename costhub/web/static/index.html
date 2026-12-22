@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CostHub 费用归集看板</title>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+
+<div id="error-bar" class="error-bar" hidden role="alert">
+  <span class="error-bar__icon">!</span>
+  <span id="error-bar-text" class="error-bar__text"></span>
+  <button type="button" id="error-bar-close" class="error-bar__close" aria-label="关闭">×</button>
+</div>
+
+<div id="toast" class="toast" hidden role="status">
+  <span id="toast-text" class="toast__text"></span>
+</div>
+
+<header class="topbar">
+  <div class="topbar__inner">
+    <div class="topbar__brand">
+      <h1 class="topbar__title">CostHub 费用归集看板</h1>
+      <span class="topbar__sub">多数据源归集 · 标准化 · 对账归档 · 业务出口</span>
+    </div>
+    <div class="topbar__meta">
+      <span class="topbar__last-collect">最后采集：<span id="last-collect">读取中…</span></span>
+      <span class="topbar__spacer"></span>
+      <button type="button" id="btn-collect" class="btn btn--primary">立即采集</button>
+      <button type="button" id="btn-refresh" class="btn">刷新</button>
+    </div>
+  </div>
+</header>
+
+<main class="page">
+
+  <!-- 筛选区 -->
+  <section class="panel filters" aria-label="筛选条件">
+    <div class="filters__grid">
+      <div class="field">
+        <label class="field__label" for="granularity">粒度</label>
+        <select id="granularity" class="field__control">
+          <option value="DAY">按天 (DAY)</option>
+          <option value="MONTH">按月 (MONTH)</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label class="field__label" for="start-date">开始日期</label>
+        <input type="date" id="start-date" class="field__control">
+        <input type="month" id="start-month" class="field__control is-hidden">
+      </div>
+
+      <div class="field">
+        <label class="field__label" for="end-date">结束日期</label>
+        <input type="date" id="end-date" class="field__control">
+        <input type="month" id="end-month" class="field__control is-hidden">
+      </div>
+
+      <div class="field">
+        <label class="field__label" for="account">账号</label>
+        <select id="account" class="field__control">
+          <option value="">全部账号</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label class="field__label" for="vendor">供应商</label>
+        <select id="vendor" class="field__control">
+          <option value="">全部供应商</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label class="field__label" for="category">费用分类</label>
+        <select id="category" class="field__control">
+          <option value="">全部分类</option>
+        </select>
+      </div>
+
+      <div class="field field--action">
+        <button type="button" id="btn-query" class="btn btn--primary btn--block">查询</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- KPI -->
+  <section class="kpi-grid" aria-label="关键指标">
+    <article class="kpi">
+      <div class="kpi__label">总消费（含税）</div>
+      <div class="kpi__value" id="kpi-total">¥0.00</div>
+    </article>
+    <article class="kpi">
+      <div class="kpi__label">不含税金额</div>
+      <div class="kpi__value" id="kpi-pretax">¥0.00</div>
+    </article>
+    <article class="kpi">
+      <div class="kpi__label">税额</div>
+      <div class="kpi__value" id="kpi-tax">¥0.00</div>
+    </article>
+    <article class="kpi">
+      <div class="kpi__label">记录数</div>
+      <div class="kpi__value" id="kpi-records">0</div>
+    </article>
+  </section>
+
+  <!-- 图表 -->
+  <section class="charts-grid" aria-label="图表">
+    <article class="panel chart-panel chart-panel--wide">
+      <header class="panel__head">
+        <h2 class="panel__title">消费趋势</h2>
+        <span class="panel__hint" id="trend-hint"></span>
+      </header>
+      <div class="chart" id="chart-line"></div>
+      <div class="chart-empty" id="empty-line" hidden>暂无数据</div>
+    </article>
+
+    <article class="panel chart-panel">
+      <header class="panel__head">
+        <h2 class="panel__title">供应商占比</h2>
+        <span class="panel__hint">Top 10</span>
+      </header>
+      <div class="chart" id="chart-pie"></div>
+      <div class="chart-empty" id="empty-pie" hidden>暂无数据</div>
+    </article>
+
+    <article class="panel chart-panel">
+      <header class="panel__head">
+        <h2 class="panel__title">账号消费</h2>
+      </header>
+      <div class="chart" id="chart-bar"></div>
+      <div class="chart-empty" id="empty-bar" hidden>暂无数据</div>
+    </article>
+  </section>
+
+  <!-- 明细 -->
+  <section class="panel table-panel" aria-label="明细记录">
+    <header class="panel__head">
+      <h2 class="panel__title">明细记录</h2>
+      <span class="panel__hint" id="table-count">0 条</span>
+    </header>
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>日期</th>
+            <th>账号</th>
+            <th>供应商</th>
+            <th>分类</th>
+            <th>费用项</th>
+            <th>费用类型</th>
+            <th class="num">金额</th>
+            <th class="num">折算金额</th>
+            <th class="num">税</th>
+          </tr>
+        </thead>
+        <tbody id="table-body"></tbody>
+      </table>
+    </div>
+    <div class="empty-state" id="table-empty" hidden>暂无记录</div>
+
+    <footer class="pager">
+      <label class="pager__size">
+        每页
+        <select id="page-size" class="field__control field__control--inline">
+          <option value="50">50</option>
+          <option value="100" selected>100</option>
+          <option value="200">200</option>
+          <option value="500">500</option>
+        </select>
+        条
+      </label>
+      <div class="pager__nav">
+        <button type="button" id="btn-prev" class="btn btn--sm">上一页</button>
+        <span class="pager__info" id="page-info">第 0-0 条 / 共 0 条</span>
+        <button type="button" id="btn-next" class="btn btn--sm">下一页</button>
+      </div>
+    </footer>
+  </section>
+
+  <!-- 导出 -->
+  <section class="panel export-panel" aria-label="导出与推送">
+    <header class="panel__head">
+      <h2 class="panel__title">导出与业务出口</h2>
+    </header>
+    <div class="export-panel__body">
+      <div class="export-actions">
+        <button type="button" id="btn-export" class="btn btn--primary">导出 CSV</button>
+        <select id="push-sink" class="field__control field__control--inline" aria-label="业务出口"></select>
+        <button type="button" id="btn-push" class="btn">推送到业务出口</button>
+      </div>
+      <p class="export-panel__hint" id="push-hint">推送目标：—</p>
+    </div>
+  </section>
+
+</main>
+
+<script src="/static/vendor/echarts.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -14,6 +14,10 @@ data/
 out/
 *.db
 
+# 业务出口投递状态（sidecar，含已投递账本行，不入库）
+*.state.json
+*.state.json.tmp
+
 # Python
 __pycache__/
 *.py[cod]

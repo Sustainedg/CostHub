@@ -1,355 +1,614 @@
-# 百炼（Model Studio）账单拉取 / 自动记账
+# CostHub · 多数据源费用归集
 
-> **本仓库现在有两套用法**：
-> - `bailian_billing.py`：一次性脚本，直接把账单打到终端/CSV（第三节）
-> - `bailian_cost/`：**模块化成本归集包**——多账号集中采集 → SQLite 落库 → 看板展示 →
->   标准化接口推送给记账系统（第三节之二，架构细节见 [ARCHITECTURE.md](ARCHITECTURE.md)）
+把散落在各个平台的 AI / 云 / SaaS 账单，**采集 → 标准化 → 管理 → 分发**到你要用的地方。
 
-## 一、结论：拿"百炼平台全部花费（日/月）"的三条路子
+```
+第一层 数据源连接器      第二层 数据标准化      第三层 费用管理中心      第四层 业务出口
+Connectors             Normalization          Expense Hub            Integration
+─────────────────────────────────────────────────────────────────────────────────────────────
+Alibaba Bailian   ─┐                        ┌─ 去重 dedup           ┌─ 个人记账系统 personal
+DeepSeek          ─┤   RawRecord ──► Expense ┼─ 核对 reconcile       ├─ 企业财务系统 enterprise
+OpenAI            ─┤   (厂商原样)  (统一口径)┤─ 异常检测 anomaly     ├─ Excel           excel
+AWS               ─┤                        ├─ 费用分类 classify    ├─ API             api
+Stripe            ─┤                        ├─ 落库 / 幂等 upsert   └─ 数据分析        analytics
+SaaS              ─┘                        └─ 账单归档 archive
+```
 
-| 方案 | 接口 | 粒度 | 覆盖范围 | 适合 |
-|---|---|---|---|---|
-| **A. Model Studio OpenAPI（推荐）** | `GetBillingOverview`（月总览）、`GetBillingTrend`（日/月趋势） | 天 / 月 | 百炼全量消费：模型调用、训练、模型单元、容量预留、订阅费用 | 直接自动记账 |
-| B. 阿里云费用与成本 OpenAPI | `QueryBillOverview` / `QueryBillDetail`（bssopenapi） | 天 / 月 | 整个阿里云账号（不只是百炼），可按商品名称筛"大模型服务平台百炼" | 账号级总账 |
-| C. 账单文件落盘 OSS | 费用中心 → 账单订阅 → OSS | 账期 | 全账号账单明细 CSV，落盘后离线解析 | 做数仓 / 自建报表 |
-
-> 百炼控制台"费用概览"页面（`bailian.console.aliyun.com/cn-beijing/costing-balance/overview`）的数据，就是方案 A 这两个接口在支撑。所以走 API = 拿到控制台上的同一份数字。
+- **一个库**收所有供应商的花费，按基准币（默认 CNY）统一汇总。
+- **采集幂等**：同一个 `dedup_key` 重复采集只更新，不会重复计费。
+- **口径统一**：合计行（`record_type='total'`）只用于对账；汇总一律只算明细行（`detail`），杜绝重复计算。
+- **凭证不落库**：密钥优先从环境变量 / CLI profile 读取，`accounts.json` 已被 `.gitignore` 排除。
 
 ---
 
-## 二、方案 A 细节（Model Studio OpenAPI 2026-02-10）
+## 目录
 
-### 接口
-
-```
-GET https://modelstudio.cn-beijing.aliyuncs.com/modelstudio/billing/overview
-    ?billMonth=2026-12
-    &groupBy=[{"code":"MAAS_TYPE"}]
-    &topNum=20&zeroFilter=false&locale=zh-CN&regionId=cn-beijing
-
-GET https://modelstudio.cn-beijing.aliyuncs.com/modelstudio/billing/trend
-    ?granularity=DAY
-    &timePeriod={"start":"2026-12-01","end":"2026-12-19"}
-    &groupBy=[{"code":"BASE_MODEL"}]
-    &topNum=20&locale=zh-CN
-```
-
-- 认证：**AccessKey（AK/SK）**，不是百炼的 API Key。签名 `ACS3-HMAC-SHA256`，建议直接用官方 SDK（自动签名）。
-- 接入点：`modelstudio.<region>.aliyuncs.com`（该 API 目前只有 `cn-beijing`）。
-- 限流：10 QPS。
-- RAM 权限：`modelstudio:GetBillingOverview`、`modelstudio:GetBillingTrend`（或直接给 `AliyunBailianFullAccess`）。
-
-### 可用分组维度（`groupBy[].code`，一次只能一个）
-
-| 维度 | 说明 |
-|---|---|
-| `MAAS_TYPE` | 业务类型：`inference` 模型调用 / `training` 模型训练 / `model_units` 模型单元 / `capacity_reserved` 容量预留 |
-| `BASE_MODEL` | 基础模型，如 `qwen-plus` |
-| `API_KEY_ID` | API Key ID（只给 ID，不给明文）——**做分账/按 Key 记账就用这个** |
-| `WORKSPACE_ID` | 业务空间 ID（最小分账单元） |
-| `FEE_TYPE` | `billing` 账单费用 / `subscription` 订阅购买费用（Token Plan、预置吞吐、模型单元、节省计划） |
-| `CHARGE_TYPE` | `postpaid` 后付费 / `prepaid` 预付费 |
-| `BUSINESS_REGION` / `SERVICE_SITE` / `ARTICLE_CODE` | 地域 / 服务站点 / 商品 Code |
-
-过滤：`filter.dimensions=[{"code":"BASE_MODEL","values":["qwen-max"],"selectType":"IN"}]`，`selectType` 取 `IN` / `NOT IN`；值里可传 `DIMENSION_FILTER_NULL_VALUE` 匹配空值。
-
-### 返回里能拿到什么
-
-- `totalAmount`（总消费金额，含税）/ `pretaxAmount`（不含税）/ `taxAmount`（税）/ `currency`
-- `groups[]`：TopN 分组金额 + 占比
-- Trend 额外给 `resultByTime[]`：`period`（DAY→`yyyyMMdd`，MONTH→`yyyyMM`）+ 每日/每月 `total` + `periodDetails[]`（该天各分组金额）
-
-### 重要限制（做自动记账必须知道）
-
-1. **只支持查 2026-04-01 及之后的数据**。更早的历史花费只能去"阿里云费用与成本 → 账单详情"按产品名「大模型服务平台百炼」逐月导出 CSV 再汇总（可一次导近 18 个月）。
-   （SDK 里存在一个未写进文档的入参 `includeHistoryPeriod`，趋势接口可用，本工具的 `--include-history` 就是试这个；不保证长期可用。）
-2. **出账有延迟**：模型推理是分钟级出账（2~10 分钟），批量推理/模型训练/知识库等是小时级出账。所以"今天"的数字要等一会儿才最终确定。
-3. **当月账单有延迟**，最终以"阿里云费用与成本"为准。
-4. 控制台侧的查询跨度限制：按分钟 ≤1 天、按小时 ≤7 天、**按天 ≤31 天**、按月 ≤12 个月。调 trend 时建议按 31 天一段切分。
-5. `topNum` 最多 20，超出的分组合并成 `DIMENSION_GROUP_OTHERS_VALUE`；`zeroFilter` 默认 true（过滤 0 元分组）。
-6. 按量付费是"预占 + 月结"，**出账 ≠ 扣款**。
+- [快速开始](#快速开始)
+- [命令一览](#命令一览)
+- [配置](#配置)
+- [第一层：数据源连接器](#第一层数据源连接器)
+- [第二层：数据标准化](#第二层数据标准化)
+- [第三层：费用管理中心](#第三层费用管理中心)
+- [第四层：业务出口](#第四层业务出口)
+- [看板与 HTTP API](#看板与-http-api)
+- [口径约定（防重复记账）](#口径约定防重复记账)
+- [安全](#安全)
+- [开发与测试](#开发与测试)
+- [从旧版迁移](#从旧版迁移)
 
 ---
 
-## 三、本仓库脚本
+## 快速开始
 
 ```bash
-pip install -r requirements.txt
-export ALIBABA_CLOUD_ACCESS_KEY_ID=xxx
-export ALIBABA_CLOUD_ACCESS_KEY_SECRET=xxx
+pip install -r requirements.txt        # 核心与多数连接器零第三方依赖
+pip install -r requirements-aliyun.txt # 仅使用阿里云百炼连接器时需要
+pip install fastapi uvicorn          # 只有看板/API 需要
 
-# 月总览（当月一共花了多少 / 按业务类型或模型拆）
-python bailian_billing.py overview --month 2026-12 --group-by MAAS_TYPE
+# 1) 生成配置模板
+python -m costhub init
 
-# 日趋势（自动记账）
-python bailian_billing.py trend --start 2026-12-01 --end 2026-12-19 \
-    --granularity DAY --group-by MAAS_TYPE --ledger ledger.csv
+# 2) 编辑 accounts.json：填账号 + 凭证来源；编辑 config.json：填业务出口
 
-# 按模型 / 按 API Key 拆，并写入账本
-python bailian_billing.py trend --start 2026-12-01 --end 2026-12-19 \
-    --group-by BASE_MODEL --ledger ledger.csv
-python bailian_billing.py trend --start 2026-12-01 --end 2026-12-19 \
-    --group-by API_KEY_ID --ledger ledger.csv
+# 3) 看凭证是否就绪（只显示来源，绝不打印密钥）
+python -m costhub accounts
 
-# 只要原始 JSON（自己接数据库/记账系统）
-python bailian_billing.py trend --start 2026-12-01 --end 2026-12-19 --json
+# 4) 采集入库
+python -m costhub collect --all-accounts --start 2026-12-01 --end 2026-12-19
 
-# 多账号（详见第四节）
-python bailian_billing.py accounts                    # 看账号和凭证是否就绪
-python bailian_billing.py trend ... --account prod    # 指定账号
-python bailian_billing.py trend ... --all-accounts    # 所有账号一起拉，写进同一个账本
+# 5) 启动看板
+python -m costhub serve --port 8000      # http://127.0.0.1:8000/
 ```
 
-账本 `ledger.csv` 列：`date, account, granularity, dimension, group_key, group_name, amount, pretax_amount, tax_amount, currency`。
-写入是**幂等**的：以 `(date, account, dimension, group_key)` 为主键覆盖更新，重复跑同一天不会重复记账（出账延迟导致的金额修正也会自动覆盖）。
-
-其他选项：`--filter BASE_MODEL=qwen-max,qwen-plus`、`--top-num 20`、`--region`、`--include-history`、`--json`。
-
----
-
-## 三·二、`bailian_cost` 包：集中归集 + 看板 + 记账接口
-
-一套模块化的成本归集实现：**采集器 → 统一记录模型 → SQLite → 查询服务 → 记账输出端 → 看板/API**。
-多账号、多数据源都能往同一个库里汇，看板统一展示，记账系统通过固定接口取数。
-完整架构见 [ARCHITECTURE.md](ARCHITECTURE.md)。
-
-### 3.2.1 快速开始
-
-```bash
-pip install -r requirements.txt
-pip install fastapi uvicorn httpx          # 看板与 API 需要
-
-# 1) 生成配置模板（config.json / accounts.json）
-python -m bailian_cost init
-
-# 2) 编辑 accounts.json 填账号凭证（见第四节），编辑 config.json 填输出端
-
-# 3) 采集入库
-python -m bailian_cost collect --all-accounts --start 2026-12-01 --end 2026-12-19
-
-# 4) 启动看板
-python -m bailian_cost serve --port 8000     # 打开 http://127.0.0.1:8000/
-```
-
-没有凭证想先看效果，可以生成一份演示数据（`source=demo`，账号 `demo-*`，不会和真实数据混）：
+**没有凭证想先看效果？** 生成一份演示数据（`source=demo`，账号 `demo-*`，不会和真实数据混在一起）：
 
 ```bash
 python scripts/seed_demo.py --db data/demo.db --days 90
-BAILIAN_COST_DB_PATH=data/demo.db python -m bailian_cost serve
+COSTHUB_DB_PATH=data/demo.db python -m costhub serve
 ```
 
-### 3.2.2 命令行
-
-| 命令 | 作用 |
-|---|---|
-| `init` | 生成 `config.json` / `accounts.json` 模板（`--force` 覆盖） |
-| `accounts` | 列出账号与凭证是否就绪 |
-| `collect` | 采集入库：`--start --end --granularity --dimensions --account/--all-accounts` |
-| `query` | 看汇总：`--granularity DAY\|MONTH --start --end --account --dimension --json` |
-| `records` | 看明细分页：`--limit --offset --dimension --json` |
-| `export` | 导出明细：`--format csv\|jsonl --out out/cost.csv` |
-| `push` | 推送到记账系统：`--sink csv\|jsonl\|erp` |
-| `sinks` | 列出已注册的输出端类型与已配置项 |
-| `serve` | 启动看板 API：`--host --port --reload` |
-
-常用环境变量覆盖：`BAILIAN_COST_DB_PATH` / `BAILIAN_COST_REGION` / `BAILIAN_COST_ACCOUNTS_FILE` /
-`BAILIAN_COST_GRANULARITY` / `BAILIAN_COST_DIMENSIONS`。
-
-### 3.2.3 记账系统怎么对接
-
-两种方式，二选一或都留：
-
-**方式一：主动推送**（看板上的「推送到记账系统」按钮，或 CLI / API）
-
-```bash
-python -m bailian_cost push --sink erp --start 2026-12-01 --end 2026-12-19
-```
-
-`erp` 是 `config.json` 里 `sinks` 段的名称，类型可以是 `webhook`（HTTP POST JSON）、
-`csv`、`jsonl`、`stdout`。webhook 请求会带上 `Idempotency-Key` 头，收端可据此去重。
-
-**方式二：拉取**（你的定时任务主动来取）
-
-```
-GET /api/export?format=csv&start=...&end=...
-GET /api/records?start=...&end=...&limit=...
-```
-
-接口清单见 [ARCHITECTURE.md 第 5 节](ARCHITECTURE.md)。
-
-### 3.2.4 口径约定（防重复记账）
-
-- 库里每个周期都有一条 `dimension=TOTAL` 的记录，是「总额」的**唯一来源**；
-  同时采多个业务维度也不会把总额算重。
-- 按月查询优先用日记录汇总，没有日记录才用月记录。
-- 推送时默认只推口径维度（TOTAL 优先）与单一粒度（DAY 优先），返回值里的 `basis` 字段会写明实际口径；
-  想推维度明细就显式指定 `--dimension MAAS_TYPE`。
+演示数据覆盖 6 个供应商、CNY/USD 两种币种、每个周期各带一条合计行和若干明细行，
+会真正跑一遍换算、去重、对账、分类。
 
 ---
 
-## 四、添加自己的阿里账号
+## 命令一览
 
-### 4.1 先建一个只读账单的 RAM 子账号（强烈建议）
+| 命令 | 层 | 作用 |
+|---|---|---|
+| `init` | — | 生成 `config.json` / `accounts.json` 模板（`--force` 覆盖） |
+| `connectors` | L1 | 列出所有数据源连接器及其支持的维度 |
+| `integrations` | L4 | 列出所有业务出口及其必填参数 |
+| `accounts` | — | 列出账号与凭证状态（不打印密钥） |
+| `collect` | L1→L3 | 采集入库：`--connector --account/--all-accounts --start --end --granularity --dimensions` |
+| `summary` | L3 | 汇总：`--granularity --start --end --source --vendor --account --category --json` |
+| `records` | L3 | 明细分页：`--limit --offset --record-type --granularity --json` |
+| `reconcile` | L3 | 查看对账结果（合计行 vs 明细行） |
+| `anomalies` | L3 | 查看异常检测结果（`--kind spike / missing_total / ...`） |
+| `archives` | L3 | 查看账单归档清单 |
+| `export` | L3 | 导出明细：`--format csv\|jsonl --out out/cost.csv --granularity` |
+| `push` | L4 | 推送到业务出口：`--integration <名字> --option k=v --granularity` |
+| `migrate` | L3 | 把老库 `cost_records` 迁移到 `expenses` |
+| `serve` | — | 启动看板 / API：`--host --port --reload` |
 
-> 不要用主账号的 AccessKey。给它单独建一个 RAM 子账号，只授予下面两个只读权限，密钥泄露也翻不了天。
+全局筛选参数（`summary` / `records` / `export` / `push` 通用）：
 
-1. 控制台 → **访问控制 RAM** → 身份管理 → **用户** → 创建用户（自定义名称，如 `bailian-billing`），**不**开通控制台登录。
-2. 该用户 → **认证管理** → 创建 **AccessKey**，保存 AK / SK（只显示一次）。
-3. **权限管理** → 新建自定义权限策略，内容见本仓库 `ram-policy-billing.json`：
-
-   ```json
-   {
-     "Version": "1",
-     "Statement": [{
-       "Effect": "Allow",
-       "Action": ["modelstudio:GetBillingOverview", "modelstudio:GetBillingTrend"],
-       "Resource": ["*"]
-     }]
-   }
-   ```
-
-   也可直接用系统策略 `AliyunBailianFullAccess`（权限更大，不建议）。
-4. 把该策略授权给刚建的子账号。
-5. 拿到 AK/SK 后按 4.2 存起来。
-
-用 aliyun CLI 一次搞定（可选）：
-
-```bash
-aliyun ram --version 2015-05-01 CreateUser --UserName bailian-billing
-aliyun ram --version 2015-05-01 CreateAccessKey --UserName bailian-billing
-aliyun ram --version 2015-05-01 CreatePolicy --PolicyName BailianBillingReadOnly \
-    --PolicyDocument "$(cat ram-policy-billing.json)" --Description "只读百炼账单"
-aliyun ram --version 2015-05-01 AttachPolicyToUser --UserName bailian-billing \
-    --PolicyName BailianBillingReadOnly --PolicyType Custom
+```
+--start / --end        日期区间 YYYY-MM-DD
+--source               数据来源（连接器名，如 openai）
+--vendor               统一供应商（aliyun_bailian / deepseek / openai / aws / stripe / saas）
+--account              账号名
+--fee-type             费用类型（usage / postpaid / subscription ...）
+--category             费用分类（ai_inference / saas_subscription ...）
+--record-type          detail（默认）| total（厂商合计行）
 ```
 
-### 4.2 密钥放哪里（4 种方式，按推荐顺序）
+### `--granularity` 有两套语义
 
-| # | 方式 | 配置 | 适合 |
+`DAY` 和 MONTH 是**两套独立数据**（详见[口径约定](#口径约定防重复记账)）。
+因此 `--granularity` 在不同命令上含义不同：
+
+| 命令 | 语义 | 留空 | `--granularity DAY` / `MONTH` |
 |---|---|---|---|
-| 1 | **环境变量** | `ALIBABA_CLOUD_ACCESS_KEY_ID` / `ALIBABA_CLOUD_ACCESS_KEY_SECRET`（或自定义名字，见 4.3） | 脚本/CI，最省事 |
-| 2 | **aliyun CLI 的 profile** | `~/.aliyun/config.json` 里的 `profiles`（支持 AK / STS / RAM Role / OIDC / CloudSSO 各种模式） | 本机多账号切换 |
-| 3 | **SDK 的 credentials.ini** | `~/.alibabacloud/credentials.ini`，或用 `ALIBABA_CLOUD_CREDENTIALS_FILE` 指定 | 老 SDK 习惯 |
-| 4 | **明文写进 accounts.json** | `access_key_id` / `access_key_secret` | 临时测试，**别提交到 git** |
-
-以上都不配时，脚本会用官方默认凭证链（环境变量 → CLI profile → credentials.ini → ECS RAM Role → `ALIBABA_CLOUD_CREDENTIALS_URI`）。
-
-**Windows（PowerShell）临时设置：**
-
-```powershell
-$env:ALIBABA_CLOUD_ACCESS_KEY_ID = "<your-access-key-id>"
-$env:ALIBABA_CLOUD_ACCESS_KEY_SECRET = "..."
-```
-
-持久化（重开终端仍生效）：`setx ALIBABA_CLOUD_ACCESS_KEY_ID "<your-access-key-id>"` / `setx ALIBABA_CLOUD_ACCESS_KEY_SECRET "..."`
-
-**Git Bash / Linux：**
+| `summary` | **「想要」** | 默认 `DAY` | 要的那套不存在时**自动回退**到另一套（库里只有 MONTH 时，`--granularity DAY` 就按 MONTH 统计） |
+| `records` / `export` / `push` | **「硬过滤」** | DAY 和 MONTH **都返回** | **严格只给**那一个粒度 |
 
 ```bash
-export ALIBABA_CLOUD_ACCESS_KEY_ID=<your-access-key-id>
-export ALIBABA_CLOUD_ACCESS_KEY_SECRET=...
+python -m costhub summary  --granularity MONTH      # 自动回退，输出里会标「粒度=MONTH」
+python -m costhub records --granularity DAY         # 只出 DAY 的行
+python -m costhub export  --granularity MONTH --out out/month.csv
+python -m costhub push    --integration excel --granularity DAY
 ```
 
-**aliyun CLI profile**（`~/.aliyun/config.json`）格式，或直接用 CLI 生成：
+`summary` 的输出第一行会写明实际用的粒度（`DAY` / `MONTH` / `DAY->MONTH`，
+最后一种表示「库里只有日明细，本次按月上卷统计」）；发生回退时还会额外标一行粒度
+（`行粒度=DAY`），提醒你这次统计的是哪套数据。
 
-```bash
-aliyun configure --profile bailian-billing --mode AK \
-    --access_key_id <your-access-key-id> --access_key_secret ... --region cn-beijing
+`/api/summary` 的返回体里同样有两个字段：
+
+| 字段 | 含义 |
+|---|---|
+| `granularity` | 标签：`DAY` / `MONTH` / `DAY->MONTH`（可能是回退） |
+| `granularity_rows` | **实际参与统计的行粒度**：`DAY` 或 `MONTH`（库为空时为空串） |
+
+看板用 `granularity_rows` 给明细表做硬过滤，保证 KPI 和明细列表是同一套数据。
+
+环境变量覆盖（`COSTHUB_` 前缀）：
+
+```
+COSTHUB_DB_PATH  COSTHUB_ACCOUNTS_FILE  COSTHUB_ARCHIVE_DIR
+COSTHUB_GRANULARITY  COSTHUB_BASE_CURRENCY
 ```
 
-生成的 JSON 形如：
+`COSTHUB_REGION` / `COSTHUB_ENDPOINT` / `COSTHUB_LOCALE` / `COSTHUB_TOP_NUM` /
+`COSTHUB_DIMENSIONS` / `COSTHUB_DATA_START_DATE` 仅为兼容旧配置保留，只对
+`aliyun_bailian` 生效；新连接器请使用下面的 `connectors.<name>` 分节或账号配置。
 
-```json
+---
+
+## 配置
+
+`config.json` 按四层分组。连接器专属默认参数由连接器类自己声明；需要覆盖时，
+优先写在 `connectors.<连接器名>` 分节里（或直接写在 `accounts.json` 的账号配置里）：
+
+```jsonc
 {
-  "current": "bailian-billing",
-  "profiles": [
-    {"name": "bailian-billing", "mode": "AK",
-     "access_key_id": "<your-access-key-id>", "access_key_secret": "...",
-     "region_id": "cn-beijing"}
-  ]
+  "db_path": "data/costhub.db",
+  "accounts_file": "accounts.json",
+  "archive_dir": "data/archive",
+  "granularity": "DAY",
+
+  // 第一层：按连接器名分组的默认参数（账号配置的同名字段会覆盖这里）
+  "connectors": {
+    "aliyun_bailian": {
+      "region": "cn-beijing",
+      "dimensions": ["MAAS_TYPE", "BASE_MODEL", "API_KEY_ID"]
+    }
+  },
+  // 旧版兼容：顶层 / connector 分节里的百炼默认值只对 aliyun_bailian 生效
+  "connector": {},
+
+  // 第二层：标准化规则
+  "normalization": {
+    "base_currency": "CNY",
+    "amount_precision": 6,
+    "fx": { "rates": { "CNY": 1.0, "USD": 7.1, "EUR": 7.75 } },
+    "vendor_aliases": {},     // 自定义供应商别名
+    "fee_type_aliases": {},   // 自定义费用类型别名
+    "category_aliases": {}    // 自定义分类别名
+  },
+
+  // 第三层：费用管理中心
+  "hub": {
+    "archive": true,
+    "vendor_categories": {},   // 可按 vendor 覆盖默认分类
+    "reconcile_tolerance": 0.01,
+    "reconcile_tolerance_ratio": 0.001,
+    "spike_multiplier": 5.0,
+    "spike_min_samples": 5
+  },
+
+  // 第四层：业务出口
+  "integrations": {
+    "excel":      { "enabled": true,  "path": "out/costhub.xlsx" },
+    "personal":   { "enabled": false, "path": "out/personal.csv" },
+    "enterprise": { "enabled": false, "path": "out/enterprise.csv", "cost_center": "" },
+    "analytics":  { "enabled": true,  "path": "out/analytics.json" },
+    "api":        { "enabled": false, "url": "https://example.com/api/costs", "token_env": "MY_API_TOKEN" }
+  },
+
+  "server": { "host": "127.0.0.1", "port": 8000 }
 }
 ```
 
-### 4.3 accounts.json：一个文件管多个账号
+`accounts.json` 描述「数据源接入点」。一个账号 = 一个接入点，用 `connector` 字段指明走哪个连接器：
 
-```bash
-python bailian_billing.py accounts --init        # 生成 accounts.json 模板
-python bailian_billing.py accounts               # 列出账号 + 凭证来源（不打印密钥）
-```
-
-`accounts.json`：
-
-```json
+```jsonc
 {
   "default": "prod",
   "accounts": {
     "prod": {
-      "description": "主账号 - 生产",
-      "ak_env": "BAILIAN_AK_PROD",
-      "sk_env": "BAILIAN_SK_PROD",
+      "description": "阿里云 RAM 子账号 - 只读账单",
+      "connector": "aliyun_bailian",
+      "ak_env": "ALIBABA_CLOUD_ACCESS_KEY_ID",
+      "sk_env": "ALIBABA_CLOUD_ACCESS_KEY_SECRET",
       "region": "cn-beijing"
     },
-    "sub": {
-      "description": "RAM 子账号 - 只读账单",
-      "profile": "bailian-billing",
-      "region": "cn-beijing"
-    },
-    "staging": {
-      "description": "测试账号（STS 临时密钥）",
-      "access_key_id": "STS.xxx",
-      "access_key_secret": "...",
-      "security_token": "..."
-    }
+    "ds":  { "description": "DeepSeek 开放平台", "connector": "deepseek", "api_key_env": "DEEPSEEK_API_KEY" },
+    "oa":  { "description": "OpenAI 组织",       "connector": "openai",  "api_key_env": "OPENAI_API_KEY",
+             "organization_id": "org-xxxxxxxx" },
+    "aws": { "description": "AWS IAM 用户",      "connector": "aws",    "access_key_id_env": "AWS_ACCESS_KEY_ID",
+             "access_key_secret_env": "AWS_SECRET_ACCESS_KEY", "region": "us-east-1" },
+    "st":  { "description": "Stripe 账号",       "connector": "stripe", "api_key_env": "STRIPE_API_KEY" },
+    "saas":{ "description": "SaaS 手工账单目录",  "connector": "saas",   "statements_dir": "statements" }
   }
 }
 ```
 
-每个账号可用的字段：
+- 凭证解析委托给对应连接器：通用连接器支持 `api_key_env` / `token_env` /
+  `access_key_id_env` + `access_key_secret_env`；阿里云百炼还支持 `profile` /
+  `credentials_file`；本地文件型连接器（如 `saas`）无需凭证。
+- 除凭证与元字段外的任意连接器专属配置（如 OpenAI 的 `source`、`timeout`）都会透传给
+  连接器的 `options`，也可以放在账号配置的 `options` 对象里，不再依赖共享白名单。
+- 账号里出现 `access_key_id` 不会被误判成某个平台，凭证始终由 `connector` 指定的插件解析。
 
-| 字段 | 含义 |
-|---|---|
-| `description` | 备注（会打印在 `accounts` 列表里） |
-| `ak_env` / `sk_env` / `token_env` | 从哪些环境变量取 AK/SK/STS Token；未指定 `ak_env` 时回落到 `ALIBABA_CLOUD_ACCESS_KEY_ID` |
-| `access_key_id` / `access_key_secret` / `security_token` | 明文凭证（不推荐，会进版本库） |
-| `profile` | aliyun CLI `~/.aliyun/config.json` 里的 profile 名（AK/STS/RAM Role/OIDC/CloudSSO 都支持） |
-| `aliyun_config_file` | 指定 CLI 配置文件路径（默认 `~/.aliyun/config.json`） |
-| `credentials_file` / `profile_name` | SDK `credentials.ini` 路径 + 段名 |
-| `region` / `endpoint` | 该账号专用地域 / 接入点（命令行 `--region` 优先） |
+---
 
-用法：
+## 第一层：数据源连接器
+
+连接器只做一件事：**把厂商的原始响应翻译成 `RawRecord`**。原始字段一律保留在 `raw` 里，
+不做任何改写——改写是第二层的事。
 
 ```bash
-python bailian_billing.py trend --start 2026-12-01 --end 2026-12-19 --account prod --ledger ledger.csv
-python bailian_billing.py overview --month 2026-12 --account sub --group-by MAAS_TYPE
-python bailian_billing.py trend --start 2026-12-01 --end 2026-12-19 --all-accounts --ledger ledger.csv
+python -m costhub connectors
 ```
 
-`--all-accounts` 会逐个账号拉取，写进同一个账本，用 `account` 列区分；某个账号凭证缺失只会跳过该账号并给出提示，不影响其它账号。
+| 连接器 | vendor | 取数方式 | 凭证 |
+|---|---|---|---|
+| `aliyun_bailian` | `aliyun_bailian` | Model Studio `GetBillingOverview` / `GetBillingTrend` | AccessKey（AK/SK，ACS3 签名） |
+| `deepseek` | `deepseek` | 余额接口 + CSV 账单文件 + 余额快照 | API Key |
+| `openai` | `openai` | `/v1/organization/costs`、`/v1/organization/usage/*` | API Key（+ `organization_id`） |
+| `aws` | `aws` | Cost Explorer（内置 SigV4 签名） | AWS IAM AK/SK（可选 session token） |
+| `stripe` | `stripe` | 发票 API（自动处理最小货币单位） | API Key |
+| `saas` | `saas` | 本地 CSV/JSON 账单目录，或固定订阅额 | 无（读本地文件） |
 
-### 4.4 安全注意
+### 阿里云百炼的可用维度
 
-- `accounts.json` 里若写了明文密钥，**务必不要提交到 git**（本仓库已把 `accounts.json`、`.env`、`ledger*.csv` 加进 `.gitignore`）。建议只用 `ak_env`/`profile` 方式。
+百炼 OpenAPI 一次只能按一个维度分组，所以 `dimensions` 是列表而非字典：
+
+| 维度 | 说明 |
+|---|---|
+| `MAAS_TYPE` | 业务类型：`inference` / `training` / `model_units` / `capacity_reserved` |
+| `BASE_MODEL` | 基础模型，如 `qwen-plus` |
+| `API_KEY_ID` | API Key ID（只给 ID，不给明文）——按 Key 分账用这个 |
+| `WORKSPACE_ID` | 业务空间 ID（最小分账单元） |
+| `FEE_TYPE` | `billing` 账单费用 / `subscription` 订阅费用 |
+| `CHARGE_TYPE` | `postpaid` 后付费 / `prepaid` 预付费 |
+| `BUSINESS_REGION` / `SERVICE_SITE` / `ARTICLE_CODE` | 地域 / 服务站点 / 商品 Code |
+
+### 百炼接口的几个硬限制（做自动记账必须知道）
+
+1. **只支持查 2026-04-01 及之后的数据**。更早的历史只能去「阿里云费用与成本 → 账单详情」按产品名「大模型服务平台百炼」逐月导出 CSV。
+2. **出账有延迟**：模型推理分钟级出账（2~10 分钟），批量推理/模型训练/知识库小时级出账。所以「今天」的数字要等一会儿才最终确定。
+3. **当月账单有延迟**，最终以「阿里云费用与成本」为准。
+4. 查询跨度限制：按分钟 ≤1 天、按小时 ≤7 天、**按天 ≤31 天**、按月 ≤12 个月。
+5. `topNum` 最多 20，超出的分组合并成 `DIMENSION_GROUP_OTHERS_VALUE`。
+6. 按量付费是「预占 + 月结」，**出账 ≠ 扣款**。
+
+### 扩展一个连接器
+
+继承 `BaseConnector`，声明元数据/能力并实现 `collect()`，注册即可；**不需要修改共享的
+配置默认值、凭证解析、供应商/维度/分类词典**：
+
+```python
+from costhub.connectors.base import BaseConnector, register
+
+@register("my_vendor")
+class MyVendorConnector(BaseConnector):
+    name = "my_vendor"
+    vendor = "my_vendor"
+    label = "我的供应商"
+    supports_dimensions = True
+    default_options = {"region": "cn-beijing", "timeout": 30}
+    default_dimensions = ["PROJECT"]
+    capabilities = {
+        "granularities": ["DAY", "MONTH"],
+        "emits_total": False,
+        "record_kinds": ["cost"],
+        "data_start_date": None,
+    }
+    vendor_aliases = {"我的供应商": "my_vendor", "my-vendor": "my_vendor"}
+    dimension_catalog = [{"code": "PROJECT", "name": "项目"}]
+    default_category = "cloud_infra"
+    credential_fields = ["api_key"]
+    default_api_key_env = "MY_VENDOR_API_KEY"
+
+    def collect(self, start, end, granularity="DAY", dimensions=None):
+        for row in self._fetch(start, end):
+            yield RawRecord(
+                connector=self.name, vendor=self.vendor, account=self.account,
+                occurred_at=row["ts"], amount=row["amount"], currency=row["cur"],
+                transaction_id=row["id"], fee_type="usage", item=row["sku"],
+                granularity=granularity, record_type=RECORD_TYPE_DETAIL, raw=row,
+            )
+```
+
+注册表见 `costhub/core/registry.py`，连接器基类见 `costhub/connectors/base.py`。
+需要专属凭证链（如 OIDC / profile）时，覆盖
+``BaseConnector.resolve_credentials(spec, name)`` 类方法即可；返回扁平 dict 并带
+不含密钥的 ``source`` 说明。
+
+---
+
+## 第二层：数据标准化
+
+把 `RawRecord` 翻译成 `Expense`——**全系统唯一的数据形状**。统一六件事：
+
+| 统一项 | 落到哪个字段 | 说明 |
+|---|---|---|
+| 币种 | `currency` / `exchange_rate` / `amount_base` | 原币金额保留在 `amount`；`amount_base` 是按 `base_currency` 折算后的金额 |
+| 时间 | `occurred_at` / `period` / `granularity` | `occurred_at` 是带时区的时刻；`period` 是该粒度下的周期键（DAY=`2026-12-01`，MONTH=`2026-12-01`） |
+| 金额 | `amount` / `amount_base` / `tax_amount` / `pretax_amount` | 含税 / 不含税 / 税额分别存放 |
+| 供应商 | `vendor` | 别名表 `normalization.vendor_aliases` 归一 |
+| 费用类型 | `fee_type` | 别名表 `normalization.fee_type_aliases` 归一 |
+| 交易编号 | `transaction_id` / `dedup_key` | 有交易编号的用它；没有的用业务字段哈希兜底 |
+
+### 去重键 `dedup_key`
+
+```
+有 transaction_id：  sha256("txn|<source>|<transaction_id>")[:32]
+没有 transaction_id： sha256("biz|<source>|<账号>|<周期>|<粒度>|<类型>|<条目>|<币种>|<维度>")[:32]
+```
+
+`source` 参与哈希，所以不同供应商的同一个 `transaction_id` 不会互相覆盖。
+
+没有交易编号时，业务字段哈希里**包含币种**：同一个周期、同一个条目如果分别以 CNY 和
+USD 上报，它们是两笔不同的消费，不能因为业务字段相同就互相覆盖。
+
+### 汇率
+
+默认汇率表在 `costhub/normalization/currency.py`（`DEFAULT_RATES_TO_CNY`），
+可以在 `config.json` 的 `normalization.fx.rates` 里覆盖：
+
+```json
+{ "normalization": { "fx": { "rates": { "USD": 7.15, "EUR": 7.8 } } } }
+```
+
+**所有汇总一律走 `amount_base`**，绝不跨币种直接相加 `amount`。
+税额和不含税金额在汇总时同样要乘 `exchange_rate`——这一点很容易写错，已在 `hub/query.py` 里处理。
+
+---
+
+## 第三层：费用管理中心
+
+`ExpenseHub` 是第三层的编排入口，负责去重、核对、异常检测、分类、落库、归档。
+
+```python
+from costhub.config import Config
+from costhub.hub import ExpenseHub
+
+cfg = Config.load()
+hub = ExpenseHub(db_path=cfg.db_path, config=cfg.data)
+result = hub.collect("openai", account="oa", start="2026-12-01", end="2026-12-19")
+print(result.to_dict())
+hub.close()
+```
+
+### 落库与幂等
+
+SQLite（WAL 模式），`expenses` 表上有 `UNIQUE(dedup_key)`，写入用
+`INSERT ... ON CONFLICT(dedup_key) DO UPDATE`。所以：
+
+- 重复采集同一批数据 → 行数不变，只更新金额（出账延迟导致的修正会自动覆盖）；
+- 出账延迟、退款、重算造成的金额变化 → 覆盖写，不会多出一条。
+
+### 核对（reconcile）
+
+在**同一个** `(source, account, period, granularity)` 内：
+
+```
+合计行金额（record_type='total'）  ==  明细行金额之和（record_type='detail'）  →  ok
+差额超过容差                                                            →  mismatch
+有明细但没有合计行                                                       →  missing_total
+```
+
+容差：绝对差 ≤ `hub.reconcile_tolerance`（默认 0.01）**或**相对差 ≤ `hub.reconcile_tolerance_ratio`（默认 0.001）即通过。
+
+**DAY 和 MONTH 是两套独立数据，核对时绝不混在一起比。** 这正是老版本 double count 的根源。
+
+结果会持久化到 `reconciliations` 表，`collect()` 和 `import_records()` 两条路径都会写。
+
+### 异常检测（anomaly）
+
+| 类型 | 触发条件 |
+|---|---|
+| `spike` | 同一供应商下，单笔金额远超该组中位数（`hub.spike_multiplier` 倍，默认 5×；样本数需 ≥ `hub.spike_min_samples`，默认 5） |
+| `missing_total` | 某周期有明细但没有合计行，无法做总额核对 |
+| `period_mismatch` | 同一 `(来源, 账号, 周期)` 出现多个币种 |
+| `amount_missing` | 厂商没给金额，按 0 入账 |
+| `zero_amount` / `negative_amount` | 金额为 0 / 为负（可能是退款） |
+| `currency_missing` | 币种缺失，可能被按基准币入账 |
+| `time_missing` | 时间缺失，已用当前时间占位 |
+| `transaction_id_synthesized` | 厂商未提供交易编号，已按业务字段生成 |
+
+结果持久化到 `anomalies` 表，同一 `(dedup_key, kind)` 只保留最新一条。
+
+### 费用分类（classify）
+
+按「供应商 + 费用类型 + 费用项」把每一笔归到 `CATEGORIES` 里的一类：
+
+```
+ai_inference      AI 推理
+ai_training       AI 训练
+ai_platform       AI 平台订阅
+cloud_infra       云基础设施
+saas_subscription SaaS 订阅
+payment           支付与手续费
+tax               税费
+other             其它
+```
+
+判定顺序：厂商自带的分类优先 → 关键字匹配 → 费用类型 → 供应商兜底 → `other`。
+`classify_all(..., mark=True)` 会在 `flags` 里留下分类依据，方便回溯。
+
+### 账单归档（archive）
+
+每次采集会把**原始记录**和**标准化后的记录**各归档一份到 `archive_dir`，
+格式为 JSONL，并在 `archives` 表里登记来源、账号、周期、条数。原始账单留档是长期对账的兜底。
+
+---
+
+## 第四层：业务出口
+
+业务出口统一实现 `deliver(expenses, context) -> dict`，全部支持**幂等推送**：
+输出目录旁会写一个 `<path>.state.json`，记录已推送的 `dedup_key`，重复推送不会产生重复行。
+
+```bash
+python -m costhub integrations
+```
+
+| 出口 | 产物 | 说明 |
+|---|---|---|
+| `personal` | `<path>.csv` + 文本流水账 | 个人记账系统；12 列中文表头（含「粒度」列），UTF-8 BOM（Excel 直接打开不乱码）；`mode` 可选 `csv` / `ledger_text` |
+| `enterprise` | 总账 CSV + 凭证 JSON | 企业财务系统；借贷科目按 `category` 自动映射（`ai_inference`→`管理费用-AI服务`，`saas_subscription`→`管理费用-软件订阅`）；含「粒度」列；`mode` 可选 `file` / `webhook` |
+| `excel` | `.xlsx`（`明细`/`汇总`/`说明` 三个 sheet） | 没装 `openpyxl` 时自动降级为同名 `.csv`；`汇总` 只统计明细行，**合计行按粒度各出一行**（DAY / MONTH 不可相加） |
+| `api` | HTTP POST/PUT | 带 `Idempotency-Key` 头和 `idempotency_key` 字段；**按粒度拆批**，每个报文只含一种粒度并写明 `granularity`；支持 `batch_size` 分批、Token / API Key 鉴权 |
+| `analytics` | `report.json` + `report.md` | 数据分析报告：趋势、Top 项、供应商份额、多币种分布；**一次只算一套粒度**，另一套记在 `excluded_other_granularity`，各粒度金额见 `by_granularity` |
+
+推送：
+
+```bash
+python -m costhub push --integration excel --option path=out/book.xlsx
+python -m costhub push --integration api   --option url=https://example.com/api/costs --option token_env=MY_TOKEN
+python -m costhub push --integration excel --option path=out/book.xlsx --start 2026-12-01 --end 2026-12-31
+python -m costhub push --integration excel --option path=out/day.xlsx --granularity DAY
+```
+
+返回里 `count` 是本次真正写出的条数，`skipped` 是因为已经推过而跳过的条数。
+
+### 第四层的粒度纪律
+
+推给第四层的可能是一批 DAY + MONTH 混合的数据。第四层做任何聚合之前
+必须先决定用哪一套，**绝不把两者加在一起**：
+
+- `pick_granularity()`（`costhub/integrations/base.py`）按需挑一套，另一套原样返回给调用方；
+- 逐行台本（`personal` / `enterprise`）带「粒度」列——否则月度行和恰好落在 1 号的
+  日明细长得一样，没法判断哪些行可以相加；
+- 聚合型出口（`excel` / `analytics`）要么按粒度分桶，要么在报告里显式说明漏了哪一套。
+
+### 扩展一个业务出口
+
+```python
+from costhub.integrations.base import BaseIntegration, register
+
+@register("my_erp")
+class MyERP(BaseIntegration):
+    name = "my_erp"
+    label = "我的 ERP"
+
+    def deliver(self, expenses, context):
+        for e in expenses:
+            ...  # 写进你的系统
+        return {"ok": True, "count": len(expenses), "skipped": 0}
+```
+
+业务出口的项目内依赖限于本包和 `costhub.core`。默认用标准库，Excel 可按需加载 `openpyxl`。
+
+---
+
+## 看板与 HTTP API
+
+```bash
+python -m costhub serve --host 127.0.0.1 --port 8000
+```
+
+打开 http://127.0.0.1:8000/ 就是看板：KPI、趋势折线、供应商占比、账号消费、明细表、一键采集、一键推送。
+
+看板的口径是自洽的：先取 `/api/summary`（「想要」语义，可能回退），拿到实际使用的
+`granularity_rows` 和 `record_type`，再用它们去硬过滤 `/api/records`——
+所以 **KPI 的金额和明细表看到的行永远对得上**，不会出现「KPI 按月、表里混着日明细」。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 健康检查 + 库路径 + 最后采集时间 |
+| GET | `/api/meta` | 元数据：账号、连接器（含 `capabilities` / `default_options` / `credential_fields`）、业务出口、供应商、分类、维度、日期范围 |
+| GET | `/api/summary` | 汇总：KPI + 趋势 + 按供应商/账号/分类拆分（`granularity` = 「想要」语义） |
+| GET | `/api/records` | 明细分页：`limit` / `offset` + 各种筛选（`granularity` = 硬过滤） |
+| GET | `/api/export` | 导出 CSV / JSONL（`granularity` = 硬过滤） |
+| GET | `/api/reconcile` | 对账结果列表 |
+| GET | `/api/anomalies` | 异常列表（`kind` 可选） |
+| GET | `/api/archives` | 归档清单 |
+| POST | `/api/collect` | 触发采集 |
+| POST | `/api/push` | 推送到业务出口（请求体里可带 `granularity` 做硬过滤） |
+
+`/api/records` 的 `total` 与 `items` 用**同一组过滤条件**计算（`hub.count_records()`），
+不会出现「total 和 items 对不上」。
+
+所有接口都在 `costhub/api/app.py`，业务口径全部来自第三层，API 层只做参数校验和编排。
+
+---
+
+## 口径约定（防重复记账）
+
+这几条是整套设计的核心，**改代码前先读一遍**：
+
+1. **汇总只算 `record_type='detail'`。** `total` 行是厂商给的权威合计，只用于核对，永远不参与求和。
+2. **DAY 和 MONTH 是两套独立数据**，任何汇总都不会把它们混在一起。查月就拿 MONTH，查天就拿 DAY；库里只有一套时自动回退（`summary`），或者用硬过滤明确指定（`records` / `export` / `push`）。
+3. **跨币种一律先折算再相加**，用 `amount_base`，不用 `amount`。税额 / 不含税金额同理。
+4. **`dedup_key` 是唯一真相**。它由 `source + transaction_id` 决定，保证「同一笔钱在同一个库里只有一行」。
+5. **推送是幂等的**。业务出口靠 sidecar state 文件记住已推送的 `dedup_key`。
+6. **口径差异要显式说明**。Excel 汇总和 analytics 报告里都标了 `detail_only`，并单独列出被排除的合计行条数；第四层聚合前也必须先定下用哪一套粒度。
+7. **粒度要能分辨**。逐行台本都带「粒度」列——月度行（归属期是当月 1 号）和恰好落在 1 号的日明细，在其它字段上完全一样。
+8. **同一屏只讲一套口径**。看板的 KPI 走「想要」语义（可能回退），明细表则用 `granularity_rows` 做硬过滤；导出与推送也带上同一组参数。任何一屏里都不允许出现 DAY 与 MONTH 相加。
+
+---
+
+## 安全
+
+- **永远不要把明文密钥写进 `accounts.json` 并提交到版本库。** 本仓库已把 `accounts.json`、`.env`、`*.db`、`data/`、`out/`、`ledger*.csv` 加进 `.gitignore`。
+- 推荐的凭证来源，按优先级：
+  1. **环境变量**（`*_env` / `api_key_env` 指向的变量）；
+  2. **aliyun CLI 的 profile**（`~/.aliyun/config.json`，支持 AK / STS / RAM Role / OIDC / CloudSSO）；
+  3. **SDK 的 `credentials.ini`**；
+  4. 明文字段（仅限临时测试，**别提交**）。
+- **建只读 RAM 子账号**：不要用主账号 AccessKey。给子账号只授
+  `modelstudio:GetBillingOverview` + `modelstudio:GetBillingTrend`（策略模板见本仓库 `ram-policy-billing.json`），密钥泄露也翻不了天。
 - 定期轮换 AK/SK（RAM 控制台 → 认证管理 → 禁用旧密钥）。
 - 定时任务里用环境变量或 profile，不要把密钥写进 crontab / 任务计划命令行。
-- 子账号只给 `modelstudio:GetBillingOverview` + `modelstudio:GetBillingTrend`，不要给 `AliyunBailianFullAccess`。
+- `accounts` 命令和 `/api/meta` 接口**只显示凭证来源，不显示密钥本身**。
 
 ---
 
-## 五、自动记账的建议流水线
+## 开发与测试
 
-1. **每天定时**（例如每天 10:00，避开出账高峰）：拉取"昨天 + 前 3 天"的 DAY 粒度数据，写入账本。
-   - 出账延迟是分钟级~小时级，拉"最近 3~7 天"再覆盖写，可自动修正延迟出账/退款的数字。
-2. **每月 1 日**跑一次 `overview --month <上月>` 作为对账校验，与账本中该月每日汇总比对，差异写告警。
-3. **对账口径**：`amount`（含税）用于成本归集，`pretaxAmount` 用于财务/发票口径；`FEE_TYPE` 可区分 `billing`（按量）与 `subscription`（订阅）——订阅费是订单制，不要按天摊，否则和账单对不上。
-4. **告警**：百炼控制台"预算管理"设月度预算与"达到预算后立即停止"；阿里云"高额消费预警"设阈值。
-5. **要账号级全量花费**（不只是百炼）：用方案 B/C。`bssopenapi` 的 `QueryBillOverview`/`QueryBillDetail` 按 `BillingCycle=2026-12` 取账单，筛 ProductName = 大模型服务平台百炼；账单 CSV 落盘 OSS 是做长期归档最稳的方式。
+```bash
+python -m unittest discover -s tests -v
+```
+
+测试覆盖：标准化（换算 / 归一 / 去重键）、去重幂等、对账、粒度纪律、跨币种汇总、
+分类、各层查询口径、五个业务出口的产物与幂等、分层依赖方向（AST 静态检查）、HTTP API。
+
+开发前阅读[编码规范](AGENTS.md)和[架构说明](ARCHITECTURE.md)。
+数据按四层流转。Hub 编排连接器与标准化，CLI 或 HTTP 入口从 Hub 查询费用并交给业务出口。
+业务出口无需导入 Hub。单独检查导入边界可运行 `python -m unittest discover -s tests -p "test_architecture.py"`。
 
 ---
 
-## 六、参考文档
+## 从旧版迁移
+
+老库（`cost_records` 表）可以一键迁到新表（`expenses`）：
+
+```bash
+python -m costhub migrate
+```
+
+字段映射：`dimension == 'TOTAL'` 的伪合计行 → `record_type='total'`；其余 → `record_type='detail'`。
+老库的 `amount` 按 `currency` 折算成 `amount_base`，并补齐 `dedup_key`。
+
+其它改名：
+
+| 旧 | 新 |
+|---|---|
+| `bailian_cost` 包 | `costhub` 包 |
+| `python -m bailian_cost` | `python -m costhub` |
+| `BAILIAN_COST_*` 环境变量 | `COSTHUB_*` 环境变量 |
+| `sinks` / `--sink` | `integrations` / `--integration` |
+| `collectors/` | `connectors/` |
+| `CostRecord` | `RawRecord`（L1）/ `Expense`（L2） |
+| `dimension='TOTAL'` 伪行 | `record_type='total'` 真实合计行 |
+
+数据库表结构用 `CREATE TABLE IF NOT EXISTS` 直接建出，**不做版本化升级**：
+本项目没有需要保留的历史数据，旧结构删库重建即可（账单随时可重新采集）。
+详见 [ARCHITECTURE.md §7.1](ARCHITECTURE.md)。
+
+---
+
+## 参考文档
 
 - [GetBillingOverview（查询账单总览）](https://docs.bailian.console.aliyun.com/zh/model-studio/api-modelstudio-2026-02-10-getbillingoverview)
 - [GetBillingTrend（查询账单趋势）](https://docs.bailian.console.aliyun.com/zh/model-studio/api-modelstudio-2026-02-10-getbillingtrend)
-- [账单查询与成本管理（控制台口径、字段说明）](https://docs.bailian.console.aliyun.com/zh/model-studio/bill-query-and-cost-management)
+- [账单查询与成本管理](https://docs.bailian.console.aliyun.com/zh/model-studio/bill-query-and-cost-management)
 - [认证（AccessKey / ACS3-HMAC-SHA256）](https://docs.bailian.console.aliyun.com/zh/model-studio/token-plan-api-authentication)
 - [模型用量（Token 用量、免费额度）](https://docs.bailian.console.aliyun.com/zh/model-studio/model-usage-statistics)
+
+架构细节见 [ARCHITECTURE.md](ARCHITECTURE.md)。
