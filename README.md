@@ -41,9 +41,8 @@ SaaS              ─┘                        └─ 账单归档 archive
 ## 快速开始
 
 ```bash
-pip install -r requirements.txt        # 核心与多数连接器零第三方依赖
-pip install -r requirements-aliyun.txt # 仅使用阿里云百炼连接器时需要
-pip install fastapi uvicorn          # 只有看板/API 需要
+pip install -r requirements.txt        # 全量依赖（开发 / 测试 / 部署）
+# 部署最小集（不含 pytest）：pip install -r requirements.deploy.txt
 
 # 1) 生成配置模板
 python -m costhub init
@@ -60,15 +59,8 @@ python -m costhub collect --all-accounts --start 2026-12-01 --end 2026-12-19
 python -m costhub serve --port 8000      # http://127.0.0.1:8000/
 ```
 
-**没有凭证想先看效果？** 生成一份演示数据（`source=demo`，账号 `demo-*`，不会和真实数据混在一起）：
-
-```bash
-python scripts/seed_demo.py --db data/demo.db --days 90
-COSTHUB_DB_PATH=data/demo.db python -m costhub serve
-```
-
-演示数据覆盖 6 个供应商、CNY/USD 两种币种、每个周期各带一条合计行和若干明细行，
-会真正跑一遍换算、去重、对账、分类。
+首次打开看板会进入「初始化系统」：创建管理员账户后自动登录；之后所有 `/api/*`
+（除登录/健康检查白名单外）都需要登录态。账号与业务出口也可以在看板「系统设置」里维护。
 
 ---
 
@@ -162,7 +154,8 @@ COSTHUB_GRANULARITY  COSTHUB_BASE_CURRENCY
   "connectors": {
     "aliyun_bailian": {
       "region": "cn-beijing",
-      "dimensions": ["MAAS_TYPE", "BASE_MODEL", "API_KEY_ID"]
+      "dimensions": ["API_KEY_DETAIL"],
+      "max_drill_calls": 60
     }
   },
   // 旧版兼容：顶层 / connector 分节里的百炼默认值只对 aliyun_bailian 生效
@@ -227,7 +220,9 @@ COSTHUB_GRANULARITY  COSTHUB_BASE_CURRENCY
 
 - 凭证解析委托给对应连接器：通用连接器支持 `api_key_env` / `token_env` /
   `access_key_id_env` + `access_key_secret_env`；阿里云百炼还支持 `profile` /
-  `credentials_file`；本地文件型连接器（如 `saas`）无需凭证。
+  `credentials_file`；本地文件型连接器（如 `saas`）无需凭证。**不会**静默回落读取
+  默认环境变量（如 `ALIBABA_CLOUD_ACCESS_KEY_ID`）：用环境变量就必须在账号里
+  显式写 `ak_env` / `sk_env` / `api_key_env` 等字段。
 - 除凭证与元字段外的任意连接器专属配置（如 OpenAI 的 `source`、`timeout`）都会透传给
   连接器的 `options`，也可以放在账号配置的 `options` 对象里，不再依赖共享白名单。
 - 账号里出现 `access_key_id` 不会被误判成某个平台，凭证始终由 `connector` 指定的插件解析。
@@ -254,13 +249,16 @@ python -m costhub connectors
 
 ### 阿里云百炼的可用维度
 
-百炼 OpenAPI 一次只能按一个维度分组，所以 `dimensions` 是列表而非字典：
+百炼 OpenAPI 一次只能按一个维度分组，所以 `dimensions` 是列表而非字典。默认使用复合维度
+`API_KEY_DETAIL`（Key × 业务类型 × 基础模型）；旧配置里的
+`MAAS_TYPE + BASE_MODEL + API_KEY_ID` 三件套会自动合并成它，避免同一笔钱被拆成三套对不上的明细：
 
 | 维度 | 说明 |
 |---|---|
 | `MAAS_TYPE` | 业务类型：`inference` / `training` / `model_units` / `capacity_reserved` |
 | `BASE_MODEL` | 基础模型，如 `qwen-plus` |
 | `API_KEY_ID` | API Key ID（只给 ID，不给明文）——按 Key 分账用这个 |
+| `API_KEY_DETAIL` | 复合维度：逐层下钻拿到 Key / 业务类型 / 基础模型，账本按三层业务字段展示；下钻请求数由 `max_drill_calls` 限制，TopN 截断差额补成「未拆分金额」 |
 | `WORKSPACE_ID` | 业务空间 ID（最小分账单元） |
 | `FEE_TYPE` | `billing` 账单费用 / `subscription` 订阅费用 |
 | `CHARGE_TYPE` | `postpaid` 后付费 / `prepaid` 预付费 |
@@ -502,7 +500,8 @@ class MyERP(BaseIntegration):
 python -m costhub serve --host 127.0.0.1 --port 8000
 ```
 
-打开 http://127.0.0.1:8000/ 就是看板：KPI、趋势折线、供应商占比、账号消费、明细表、一键采集、一键推送。
+打开 http://127.0.0.1:8000/ 就是看板：首次初始化管理员，之后登录使用；KPI、趋势折线、
+供应商占比、账号消费、业务化明细表、一键采集、一键推送、可视化系统设置（配置 / 账号 / 业务出口 / 修改密码）。
 
 看板的口径是自洽的：先取 `/api/summary`（「想要」语义，可能回退），拿到实际使用的
 `granularity_rows` 和 `record_type`，再用它们去硬过滤 `/api/records`——
@@ -511,15 +510,27 @@ python -m costhub serve --host 127.0.0.1 --port 8000
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/health` | 健康检查 + 库路径 + 最后采集时间 |
-| GET | `/api/meta` | 元数据：账号、连接器（含 `capabilities` / `default_options` / `credential_fields`）、业务出口、供应商、分类、维度、日期范围 |
+| GET | `/api/meta` | 元数据：账号、连接器（含 `capabilities` / `default_options` / `credential_fields`）、业务出口、供应商、分类、维度、日期范围、`default_granularity` |
 | GET | `/api/summary` | 汇总：KPI + 趋势 + 按供应商/账号/分类拆分（`granularity` = 「想要」语义） |
-| GET | `/api/records` | 明细分页：`limit` / `offset` + 各种筛选（`granularity` = 硬过滤） |
-| GET | `/api/export` | 导出 CSV / JSONL（`granularity` = 硬过滤） |
+| GET | `/api/records` | 明细分页：`limit` / `offset` + 各种筛选（`granularity` = 硬过滤）；默认隐藏金额为 0 的行，可用 `exclude_zero=false` 关闭；行里带 `channel` / `api_key` / `maas_type` / `name` / `granularity_name` / `period_label` |
+| GET | `/api/export` | 导出 CSV（业务视角 9 列：渠道/账号/Key/业务类型/名称/数据口径/日期/金额/税）或 JSONL（`granularity` = 硬过滤） |
 | GET | `/api/reconcile` | 对账结果列表 |
 | GET | `/api/anomalies` | 异常列表（`kind` 可选） |
 | GET | `/api/archives` | 归档清单 |
-| POST | `/api/collect` | 触发采集 |
+| POST | `/api/collect` | 触发采集；`granularity` 省略时用 `config.json` 的默认采集粒度 |
 | POST | `/api/push` | 推送到业务出口（请求体里可带 `granularity` 做硬过滤） |
+| GET | `/api/auth/status` | 认证状态：`{setup_required, authenticated, user}`（免登录） |
+| POST | `/api/auth/setup` | 首次创建管理员（免登录，已初始化返回 403） |
+| POST | `/api/auth/login` | 登录并下发 HttpOnly 会话 Cookie（免登录；失败限流） |
+| POST | `/api/auth/logout` | 登出（免登录） |
+| GET | `/api/auth/me` | 当前登录用户 |
+| POST | `/api/auth/password` | 修改登录密码（`old_*` / `new_*` / `new_*_confirm`） |
+| GET | `/api/settings` | 系统设置视图：脱敏后的 config、账号与业务出口 |
+| PUT | `/api/settings` | 更新采集/存储配置（区域、维度、默认粒度、路径、server 等） |
+| POST / DELETE | `/api/settings/accounts`、`/api/settings/accounts/{name}` | 新增/更新/删除账号；敏感字段返回掩码，回传掩码 = 保持原值 |
+| POST | `/api/settings/accounts/default` | 设置默认账号 |
+| GET | `/api/settings/accounts/check` | 检查各账号凭证可用性（不返回密钥） |
+| POST / DELETE | `/api/settings/integrations`、`/api/settings/integrations/{name}` | 新增/更新/停用业务出口配置 |
 
 `/api/records` 的 `total` 与 `items` 用**同一组过滤条件**计算（`hub.count_records()`），
 不会出现「total 和 items 对不上」。
@@ -546,6 +557,8 @@ python -m costhub serve --host 127.0.0.1 --port 8000
 ## 安全
 
 - **永远不要把明文密钥写进 `accounts.json` 并提交到版本库。** 本仓库已把 `accounts.json`、`.env`、`*.db`、`data/`、`out/`、`ledger*.csv` 加进 `.gitignore`。
+- 看板登录使用 PBKDF2-HMAC-SHA256 口令散列 + Cookie 会话；数据库只保存口令散列和 token 摘要。
+- 凭证必须显式配置：不再静默回落到环境变量默认凭证链；`accounts.json` 模板默认为空，不预置演示账号。
 - 推荐的凭证来源，按优先级：
   1. **环境变量**（`*_env` / `api_key_env` 指向的变量）；
   2. **aliyun CLI 的 profile**（`~/.aliyun/config.json`，支持 AK / STS / RAM Role / OIDC / CloudSSO）；
@@ -563,12 +576,13 @@ python -m costhub serve --host 127.0.0.1 --port 8000
 
 ```bash
 python -m unittest discover -s tests -v
+python -m pytest tests -q
 ```
 
 测试覆盖：标准化（换算 / 归一 / 去重键）、去重幂等、对账、粒度纪律、跨币种汇总、
 分类、各层查询口径、五个业务出口的产物与幂等、分层依赖方向（AST 静态检查）、HTTP API。
 
-开发前阅读[编码规范](AGENTS.md)和[架构说明](ARCHITECTURE.md)。
+开发前阅读[编码规范](AGENTS.md)、[CODING_STANDARDS.md](CODING_STANDARDS.md)、[CLAUDE.md](CLAUDE.md) 和[架构说明](ARCHITECTURE.md)。
 数据按四层流转。Hub 编排连接器与标准化，CLI 或 HTTP 入口从 Hub 查询费用并交给业务出口。
 业务出口无需导入 Hub。单独检查导入边界可运行 `python -m unittest discover -s tests -p "test_architecture.py"`。
 

@@ -9,7 +9,8 @@
   "connectors": {
     "aliyun_bailian": {
       "region": "cn-beijing",
-      "dimensions": ["MAAS_TYPE", "BASE_MODEL", "API_KEY_ID"]
+      "dimensions": ["API_KEY_DETAIL"],
+      "max_drill_calls": 60
     }
   },
 

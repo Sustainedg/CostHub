@@ -17,7 +17,14 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..core.errors import ConnectorError, CredentialError
-from ..core.models import RECORD_TYPE_DETAIL, RECORD_TYPE_TOTAL, RawRecord
+from ..core.models import (
+    KEY_DETAIL_DIMENSION,
+    RECORD_TYPE_DETAIL,
+    RECORD_TYPE_TOTAL,
+    UNSPECIFIED_LABELS,
+    RawRecord,
+    normalize_dimensions,
+)
 from .base import BaseConnector, register
 
 # 可选依赖只在真正调用 SDK 时加载（见 _load_sdk），模块导入阶段不碰第三方包。
@@ -59,6 +66,7 @@ DEFAULT_DIMENSIONS = [
     "MAAS_TYPE",
     "BASE_MODEL",
     "API_KEY_ID",
+    KEY_DETAIL_DIMENSION,
     "WORKSPACE_ID",
     "FEE_TYPE",
     "CHARGE_TYPE",
@@ -67,17 +75,51 @@ DEFAULT_DIMENSIONS = [
     "ARTICLE_CODE",
 ]
 
+# 复合维度（Key 模型明细）下钻常量
+KEY_DETAIL_OTHERS = "DIMENSION_GROUP_OTHERS_VALUE"
+KEY_DETAIL_SEPARATOR = "|"
+MAX_DRILL_CALLS_DEFAULT = 60
+# 对账容差：百炼金额是十进制字符串，逐层相加有浮点尾差，低于这个值不算差额
+KEY_DETAIL_TOLERANCE = 1e-9
+
 
 # --------------------------------------------------------------------------- #
 # 小工具
 # --------------------------------------------------------------------------- #
+def _snake(name: str) -> str:
+    """camelCase / PascalCase -> snake_case。
+
+    连续大写按「缩写 + 单词」拆开：``APIKeyID`` -> ``api_key_id``。
+    """
+    out = []
+    for i, ch in enumerate(name):
+        if ch.isupper() and i:
+            prev_upper = name[i - 1].isupper()
+            next_lower = i + 1 < len(name) and name[i + 1].islower()
+            if not prev_upper or next_lower:
+                out.append("_")
+        out.append(ch.lower())
+    return "".join(out)
+
+
 def _get(obj: Any, name: str, default: Any = None) -> Any:
-    """兼容 SDK 对象（属性）与 dict 两种形态。"""
+    """兼容 dict 与 SDK 对象两种形态，camelCase / snake_case 都尝试读取。
+
+    SDK 生成的模型用 snake_case 属性（如 ``result_by_time``），接口文档 / JSON
+    是 camelCase（``resultByTime``）。两种都试，避免因命名风格把响应读成空。
+    """
     if obj is None:
         return default
     if isinstance(obj, dict):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
+        if name in obj:
+            return obj[name]
+        return obj.get(_snake(name), default)
+    if hasattr(obj, name):
+        return getattr(obj, name)
+    snake = _snake(name)
+    if hasattr(obj, snake):
+        return getattr(obj, snake)
+    return default
 
 
 def _f(value: Any) -> Optional[float]:
@@ -133,6 +175,27 @@ def _parse_date(s: str) -> date:
     return datetime.strptime(s, "%Y-%m-%d").date()
 
 
+def _to_period_bound(s: str, granularity: str, is_end: bool) -> str:
+    """把 YYYY-MM-DD 归一化成接口要求的 timePeriod 边界格式。
+
+    实测：
+      - DAY   粒度：``yyyy-MM-dd``，如 2026-12-01
+      - MONTH 粒度：``yyyy-MM``，如 2026-12；传 ``2026-12-01`` 会报
+        ``Telemetry.InvalidParams: timePeriod.start format illegal``
+
+    月粒度下边界按整月对齐：start 取当月 1 号、end 取当月最后一天，
+    避免半月区间把月份截断。
+    """
+    d = _parse_date(s)
+    if (granularity or "DAY").upper() == "MONTH":
+        if is_end:
+            d = date(d.year, d.month, calendar.monthrange(d.year, d.month)[1])
+        else:
+            d = d.replace(day=1)
+        return d.strftime("%Y-%m")
+    return d.strftime("%Y-%m-%d")
+
+
 def _fmt(d: date) -> str:
     return d.strftime("%Y-%m-%d")
 
@@ -169,6 +232,101 @@ def split_span(start: str, end: str, granularity: str, max_days: int = 31,
     return chunks
 
 
+def _group_by_period(data: Dict[str, Any]) -> Dict[str, Dict[str, Dict[str, Any]]]:
+    """把 trend 响应展平成：分组 key -> (period 日期 -> detail)。"""
+    out: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for period in data.get("resultByTime") or []:
+        pdate = period.get("date")
+        if not pdate:
+            continue
+        for d in period.get("details") or []:
+            key = str(d.get("key") or "")
+            if not key:
+                continue
+            out.setdefault(key, {})[pdate] = {
+                "name": d.get("name"),
+                "amount": d.get("amount"),
+                "pretaxAmount": d.get("pretaxAmount"),
+                "taxAmount": d.get("taxAmount"),
+                "percentage": d.get("percentage"),
+                "currency": period.get("currency"),
+            }
+    return out
+
+
+def _detail_name(periods: Dict[str, Dict[str, Any]]) -> Optional[str]:
+    """取某分组在各周期里出现的展示名（优先非空 name）。"""
+    for d in periods.values():
+        if d.get("name"):
+            return d.get("name")
+    return None
+
+
+def _period_amounts(data: Dict[str, Any]) -> Dict[str, Optional[float]]:
+    """period 日期 -> 该周期合计金额（对账基准）。"""
+    out: Dict[str, Optional[float]] = {}
+    for period in data.get("resultByTime") or []:
+        pdate = period.get("date")
+        if pdate:
+            out[pdate] = period.get("amount")
+    return out
+
+
+def _key_detail_raw(
+    date: str,
+    granularity: str,
+    parts: Dict[str, str],
+    detail: Dict[str, Any],
+) -> RawRecord:
+    """复合维度明细 -> RawRecord。
+
+    身份字段只放稳定 ID（``key|maas|model`` 与各层 ID），展示名放在 ``raw``，
+    避免展示名刷新导致去重键漂移。
+    """
+    api_key = parts.get("key") or ""
+    maas = parts.get("maas_type") or ""
+    model = parts.get("base_model") or ""
+    maas_name = (
+        parts.get("maas_type_name") or maas or UNSPECIFIED_LABELS["maas_type"]
+    )
+    model_name = (
+        parts.get("base_model_name") or model or UNSPECIFIED_LABELS["base_model"]
+    )
+    key_name = parts.get("key_name") or api_key or UNSPECIFIED_LABELS["api_key"]
+    group_key = KEY_DETAIL_SEPARATOR.join([api_key, maas, model])
+    group_name = f"{key_name} · {maas_name} · {model_name}"
+    return RawRecord(
+        connector=SOURCE,
+        vendor=VENDOR,
+        account="",
+        occurred_at=date,
+        amount=detail.get("amount"),
+        pretax_amount=detail.get("pretaxAmount"),
+        tax_amount=detail.get("taxAmount"),
+        currency=detail.get("currency"),
+        item=group_name,
+        granularity=granularity,
+        record_type=RECORD_TYPE_DETAIL,
+        dimensions={
+            KEY_DETAIL_DIMENSION: group_key,
+            "API_KEY_ID": api_key,
+            "MAAS_TYPE": maas,
+            "BASE_MODEL": model,
+        },
+        raw={
+            "source": "key_detail",
+            "group_key": group_key,
+            "api_key": api_key,
+            "api_key_name": key_name,
+            "maas_type": maas,
+            "maas_type_name": maas_name,
+            "base_model": model,
+            "base_model_name": model_name,
+            "percentage": detail.get("percentage"),
+        },
+    )
+
+
 # --------------------------------------------------------------------------- #
 # 客户端
 # --------------------------------------------------------------------------- #
@@ -179,28 +337,21 @@ def build_client(
 ) -> Any:
     """创建 Model Studio 客户端。
 
-    cred 为空时走官方默认凭证链：
-      环境变量 -> aliyun CLI profile(~/.aliyun/config.json) -> SDK credentials.ini
-      -> ECS RAM Role -> ALIBABA_CLOUD_CREDENTIALS_URI
-    （注意：这条链里没有「扫码登录」，它是纯无头凭证链。）
+    凭证必须由账号配置显式提供（AK/SK、profile 或 credentials.ini 解析后的结果），
+    不再静默回落到 SDK 默认凭证链。
     """
     _load_sdk()
+    if not cred or not cred.get("access_key_id"):
+        raise ConnectorError(
+            "未配置阿里云凭证：请在 accounts.json 里为该账号显式配置 "
+            "ak_env/sk_env、access_key_id/access_key_secret、profile 或 credentials_file"
+        )
     config = open_api_util_models.Config(region_id=region)
     config.endpoint = endpoint or ENDPOINT_TEMPLATE.format(region=region)
-    if cred and cred.get("access_key_id"):
-        config.access_key_id = cred["access_key_id"]
-        config.access_key_secret = cred["access_key_secret"]
-        if cred.get("security_token"):
-            config.security_token = cred["security_token"]
-    else:
-        try:
-            from alibabacloud_credentials.client import Client as CredentialClient
-        except ImportError as e:  # pragma: no cover
-            raise ConnectorError(
-                "缺少依赖 alibabacloud_credentials，请执行: "
-                "pip install -r requirements-aliyun.txt"
-            ) from e
-        config.credential = CredentialClient()
+    config.access_key_id = cred["access_key_id"]
+    config.access_key_secret = cred["access_key_secret"]
+    if cred.get("security_token"):
+        config.security_token = cred["security_token"]
     return MSClient(config)
 
 
@@ -284,15 +435,20 @@ def fetch_trend(
     dimensions: Optional[List[Tuple[str, List[str]]]] = None,
     include_history: bool = False,
 ) -> Dict[str, Any]:
-    """时间范围内的账单趋势。start/end 形如 '2026-12-01'。
+    """时间范围内的账单趋势。start/end 传 'YYYY-MM-DD' 即可。
 
-    ``granularity`` 支持 ``DAY`` / ``MONTH``；返回普通字典，
+    ``granularity`` 支持 ``DAY`` / ``MONTH``；内部按粒度把边界归一化成接口
+    要求的格式（DAY -> yyyy-MM-dd，MONTH -> yyyy-MM）。返回普通字典，
     每个周期含 ``date`` / ``amount`` / ``details``。异常原样抛出。
     """
     _load_sdk()
+    period_start = _to_period_bound(start, granularity, is_end=False)
+    period_end = _to_period_bound(end, granularity, is_end=True)
     req = ms_models.GetBillingTrendRequest(
         granularity=granularity,
-        time_period=ms_models.GetBillingTrendRequestTimePeriod(start=start, end=end),
+        time_period=ms_models.GetBillingTrendRequestTimePeriod(
+            start=period_start, end=period_end
+        ),
         group_by=[ms_models.GetBillingTrendRequestGroupBy(code=group_by)],
         filter=_filter(dimensions),
         top_num=top_num,
@@ -334,7 +490,8 @@ def fetch_trend(
         )
     return {
         "granularity": granularity,
-        "timePeriod": {"start": start, "end": end},
+        # 回显实际发给接口的边界（MONTH 为 yyyy-MM），便于排查格式问题
+        "timePeriod": {"start": period_start, "end": period_end},
         "groupBy": group_by,
         "costTotals": {
             "amount": _f(_get(totals, "amount")),
@@ -364,8 +521,9 @@ class AliyunBailianConnector(BaseConnector):
         "top_num": 20,
         "max_span_days": 31,
         "max_span_months": 12,
+        "max_drill_calls": MAX_DRILL_CALLS_DEFAULT,
     }
-    default_dimensions = ["MAAS_TYPE", "BASE_MODEL", "API_KEY_ID"]
+    default_dimensions = [KEY_DETAIL_DIMENSION]
     credential_fields = [
         "access_key_id",
         "access_key_secret",
@@ -391,6 +549,7 @@ class AliyunBailianConnector(BaseConnector):
         {"code": "MAAS_TYPE", "name": "业务类型"},
         {"code": "BASE_MODEL", "name": "基础模型"},
         {"code": "API_KEY_ID", "name": "API Key"},
+        {"code": KEY_DETAIL_DIMENSION, "name": "Key 模型明细"},
         {"code": "WORKSPACE_ID", "name": "业务空间"},
         {"code": "FEE_TYPE", "name": "费用类型"},
         {"code": "CHARGE_TYPE", "name": "付费方式"},
@@ -410,6 +569,9 @@ class AliyunBailianConnector(BaseConnector):
         self.top_num = int(self.opt("top_num") or 20)
         self.max_span_days = int(self.opt("max_span_days") or 31)
         self.max_span_months = int(self.opt("max_span_months") or 12)
+        self.max_drill_calls = int(
+            self.opt("max_drill_calls") or MAX_DRILL_CALLS_DEFAULT
+        )
         self.include_history = bool(self.opt("include_history"))
         self._client = None
 
@@ -418,7 +580,11 @@ class AliyunBailianConnector(BaseConnector):
     def resolve_credentials(
         cls, spec: Dict[str, Any], name: str = ""
     ) -> Dict[str, Any]:
-        """阿里云专属凭证链（明文 -> 环境变量 -> aliyun CLI profile -> SDK ini）。"""
+        """阿里云专属凭证链（明文 -> 显式环境变量 -> aliyun CLI profile -> SDK ini）。
+
+        环境变量只在账号显式写了 ``ak_env`` / ``sk_env`` 时读取，不再静默
+        回落到 ``ALIBABA_CLOUD_ACCESS_KEY_ID`` 默认凭证链。
+        """
         spec = spec or {}
         label = f"账号 '{name}'" if name else "账号"
 
@@ -434,11 +600,9 @@ class AliyunBailianConnector(BaseConnector):
 
         ak_env = spec.get("ak_env")
         sk_env = spec.get("sk_env")
-        candidates = []
-        if ak_env:
-            candidates.append((ak_env, sk_env or ALIYUN_SK_ENV))
-        candidates.append((ALIYUN_AK_ENV, ALIYUN_SK_ENV))
-        for a_env, s_env in candidates:
+        if ak_env or sk_env:
+            a_env = ak_env or ALIYUN_AK_ENV
+            s_env = sk_env or ALIYUN_SK_ENV
             env_ak = _env(a_env)
             env_sk = _env(s_env)
             if env_ak and env_sk:
@@ -485,8 +649,24 @@ class AliyunBailianConnector(BaseConnector):
             f"  a) 配置 ak_env/sk_env 指向的环境变量并 export；\n"
             f"  b) 配置 access_key_id/access_key_secret（不推荐，会进版本库）；\n"
             f"  c) 配置 profile（aliyun CLI 的 ~/.aliyun/config.json 里的 profile 名）；\n"
-            f"  d) 配置 credentials_file（SDK 的 credentials.ini）。"
+            f"  d) 配置 credentials_file（SDK 的 credentials.ini）。\n"
+            f"注意：不会静默使用 {ALIYUN_AK_ENV} 等默认凭证链，"
+            f"用环境变量就要显式写 ak_env/sk_env。"
         )
+
+    # ------------------------------------------------------------------ #
+    def requested_dimensions(
+        self, dimensions: Optional[List[str]] = None
+    ) -> List[str]:
+        """解析本次维度，并把旧版三维度自动合并成复合维度 API_KEY_DETAIL。"""
+        dims: List[str] = []
+        if isinstance(dimensions, str):
+            dims = [dimensions]
+        else:
+            dims = list(dimensions or [])
+        if not dims:
+            return normalize_dimensions(super().requested_dimensions(dimensions))
+        return normalize_dimensions(dims)
 
     # ------------------------------------------------------------------ #
     @property
@@ -513,12 +693,17 @@ class AliyunBailianConnector(BaseConnector):
         ``warnings``（可定位到原始 period）。
         """
         granularity = (granularity or "DAY").upper()
-        dims = self.requested_dimensions(dimensions) or ["MAAS_TYPE"]
+        dims = self.requested_dimensions(dimensions) or [KEY_DETAIL_DIMENSION]
         filters = self.opt("filters")
 
         self._warnings = []
         records: List[RawRecord] = []
         for dim in dims:
+            if dim == KEY_DETAIL_DIMENSION:
+                records.extend(
+                    self._collect_key_detail(start, end, granularity, filters)
+                )
+                continue
             chunks = split_span(
                 start, end, granularity,
                 max_days=self.max_span_days,
@@ -546,6 +731,202 @@ class AliyunBailianConnector(BaseConnector):
                     self.to_raw_records(data, dim, granularity, warnings=self._warnings)
                 )
         return records
+
+    # ------------------------------------------------------------------ #
+    def _collect_key_detail(
+        self,
+        start: str,
+        end: str,
+        granularity: str,
+        filters: Optional[List[Tuple[str, List[str]]]] = None,
+    ) -> List[RawRecord]:
+        """复合维度：一条明细同时带「API Key + 业务类型 + 基础模型」。
+
+        接口一次只能 groupBy 一个维度，但 filter 支持多维度组合，所以归属关系
+        只能逐层下钻：API_KEY_ID -> filter 后 MAAS_TYPE -> filter 后 BASE_MODEL。
+        下钻请求数用 ``max_drill_calls`` 兜底；超限按已知层级落库，金额不丢。
+        """
+        base_filters = list(filters or [])
+        records: List[RawRecord] = []
+        chunks = split_span(
+            start,
+            end,
+            granularity,
+            max_days=self.max_span_days,
+            max_months=self.max_span_months,
+        )
+        for cs, ce in chunks:
+            records.extend(
+                self._key_detail_chunk(cs, ce, granularity, base_filters)
+            )
+        return records
+
+    # ------------------------------------------------------------------ #
+    def _key_detail_chunk(
+        self,
+        chunk_start: str,
+        chunk_end: str,
+        granularity: str,
+        filters: List[Tuple[str, List[str]]],
+    ) -> List[RawRecord]:
+        """采集一个跨度分片内的复合维度明细。"""
+        out: List[RawRecord] = []
+        calls = [0]
+
+        def fetch(
+            group_by: str, extra: Optional[List[Tuple[str, List[str]]]] = None
+        ) -> Dict[str, Any]:
+            calls[0] += 1
+            try:
+                return self._fetch_trend(
+                    chunk_start,
+                    chunk_end,
+                    granularity,
+                    group_by,
+                    filters=(filters + list(extra or [])),
+                )
+            except Exception as e:  # noqa: BLE001
+                raise ConnectorError(
+                    f"百炼账单下钻失败 [{chunk_start}~{chunk_end} {granularity} "
+                    f"{group_by}]: {e}"
+                ) from e
+
+        # ---- 1. 顶层：按 API Key 分组，同时拿到周期合计 ---- #
+        top = fetch("API_KEY_ID")
+        for period in top.get("resultByTime") or []:
+            pdate = period.get("date")
+            if not pdate:
+                continue
+            out.append(
+                RawRecord(
+                    connector=SOURCE,
+                    vendor=VENDOR,
+                    account="",
+                    occurred_at=pdate,
+                    amount=period.get("amount"),
+                    pretax_amount=period.get("pretaxAmount"),
+                    tax_amount=period.get("taxAmount"),
+                    currency=period.get("currency"),
+                    item="合计",
+                    granularity=granularity,
+                    record_type=RECORD_TYPE_TOTAL,
+                    dimensions={"PERIOD_TOTAL": "TOTAL"},
+                    raw={"period": period.get("period"), "source": "key_detail_total"},
+                )
+            )
+        key_periods = _group_by_period(top)
+        expected = _period_amounts(top)
+
+        # ---- 2. 逐 Key 下钻：Key -> 业务类型 -> 基础模型 ---- #
+        for key, periods in key_periods.items():
+            parts = {"key": key, "key_name": _detail_name(periods)}
+            if key == KEY_DETAIL_OTHERS or calls[0] >= self.max_drill_calls:
+                for pdate, detail in periods.items():
+                    out.append(_key_detail_raw(pdate, granularity, parts, detail))
+                continue
+
+            sub = fetch("MAAS_TYPE", [("API_KEY_ID", [key])])
+            maas_periods = _group_by_period(sub)
+            if not maas_periods:
+                for pdate, detail in periods.items():
+                    out.append(_key_detail_raw(pdate, granularity, parts, detail))
+                continue
+
+            for maas, m_periods in maas_periods.items():
+                maas_parts = dict(parts)
+                maas_parts["maas_type"] = maas
+                maas_parts["maas_type_name"] = _detail_name(m_periods)
+                if maas == KEY_DETAIL_OTHERS or calls[0] >= self.max_drill_calls:
+                    for pdate, detail in m_periods.items():
+                        out.append(
+                            _key_detail_raw(pdate, granularity, maas_parts, detail)
+                        )
+                    continue
+
+                leaf = fetch(
+                    "BASE_MODEL",
+                    [("API_KEY_ID", [key]), ("MAAS_TYPE", [maas])],
+                )
+                model_periods = _group_by_period(leaf)
+                if not model_periods:
+                    for pdate, detail in m_periods.items():
+                        out.append(
+                            _key_detail_raw(pdate, granularity, maas_parts, detail)
+                        )
+                    continue
+
+                for model, model_detail in model_periods.items():
+                    model_parts = dict(maas_parts)
+                    model_parts["base_model"] = model
+                    model_parts["base_model_name"] = _detail_name(model_detail)
+                    for pdate, detail in model_detail.items():
+                        out.append(
+                            _key_detail_raw(pdate, granularity, model_parts, detail)
+                        )
+
+        # ---- 3. 对账：明细之和与顶层合计的差额，记一条「未拆分」兜底 ---- #
+        out.extend(self._reconcile_key_detail(out, expected, granularity))
+        return out
+
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _reconcile_key_detail(
+        records: List[RawRecord],
+        expected: Dict[str, Optional[float]],
+        granularity: str,
+    ) -> List[RawRecord]:
+        """把下钻明细与顶层合计的差额补成「未拆分」记录，防止悄悄少钱。"""
+        actual: Dict[str, float] = {}
+        for record in records:
+            if record.record_type != RECORD_TYPE_DETAIL:
+                continue
+            if KEY_DETAIL_DIMENSION not in (record.dimensions or {}):
+                continue
+            date_key = record.occurred_at
+            actual[date_key] = actual.get(date_key, 0.0) + float(record.amount or 0.0)
+        extra: List[RawRecord] = []
+        for pdate, total in expected.items():
+            if total is None:
+                continue
+            diff = round(float(total) - actual.get(pdate, 0.0), 9)
+            if diff <= KEY_DETAIL_TOLERANCE:
+                continue
+            extra.append(
+                _key_detail_raw(
+                    pdate,
+                    granularity,
+                    {"key": "", "key_name": UNSPECIFIED_LABELS["amount"]},
+                    {
+                        "amount": diff,
+                        "currency": None,
+                        "percentage": None,
+                    },
+                )
+            )
+        return extra
+
+    # ------------------------------------------------------------------ #
+    def _fetch_trend(
+        self,
+        start: str,
+        end: str,
+        granularity: str,
+        group_by: str,
+        filters: Optional[List[Tuple[str, List[str]]]] = None,
+    ) -> Dict[str, Any]:
+        """薄封装：调用账单趋势接口（测试时可替换本方法）。"""
+        return fetch_trend(
+            self.client,
+            start=start,
+            end=end,
+            granularity=granularity,
+            group_by=group_by,
+            top_num=self.top_num,
+            locale=self.locale,
+            region_id=self.region,
+            dimensions=filters,
+            include_history=self.include_history,
+        )
 
     # ------------------------------------------------------------------ #
     def collect_month_overview(self, month: str, dimension: str = "MAAS_TYPE") -> List[RawRecord]:

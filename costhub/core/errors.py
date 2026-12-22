@@ -32,6 +32,14 @@ class IntegrationError(CostHubError):
     """第四层：业务出口失败（推送、导出、对接外部系统等）。"""
 
 
+class AuthError(CostHubError):
+    """认证 / 账户管理失败（口令校验、会话、用户名重复等）。"""
+
+
+class SettingsError(CostHubError, ValueError):
+    """系统设置校验失败（配置值非法、账号或输出端配置错误等）。"""
+
+
 __all__ = [
     "CostHubError",
     "ConnectorError",
@@ -39,4 +47,6 @@ __all__ = [
     "NormalizationError",
     "HubError",
     "IntegrationError",
+    "AuthError",
+    "SettingsError",
 ]

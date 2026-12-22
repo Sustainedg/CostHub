@@ -1,3 +1,9 @@
-# CostHub 核心与大多数连接器只依赖 Python 标准库。
-# 第三方 SDK 按连接器可选安装，例如阿里云百炼连接器：
-#   pip install "alibabacloud_modelstudio20260210>=2.2.5" "alibabacloud_credentials>=1.0.13"
+# 全量依赖：本地开发 / 测试 / 部署
+# 阿里云百炼连接器 SDK（其他连接器使用标准库）
+alibabacloud_modelstudio20260210>=2.2.5
+alibabacloud_credentials>=1.0.13
+# 看板 / API
+fastapi
+uvicorn
+# 测试
+pytest

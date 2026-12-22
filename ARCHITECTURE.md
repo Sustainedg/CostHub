@@ -50,9 +50,10 @@
 | L1 连接器 | `costhub/connectors/` | 跟外部系统打交道，翻译成 `RawRecord` | 只有这一层出现厂商 API / 签名算法；原始响应进 `raw` 不改写 |
 | L2 标准化 | `costhub/normalization/` | `RawRecord` → `Expense`，统一六项口径 | 负责换算、归一和调用内核生成去重键，后续业务分类由 Hub 完成 |
 | L3 费用管理中心 | `costhub/hub/` | 去重、核对、异常检测、分类、落库、归档 | 唯一的口径来源；看板和业务出口都从这里取数 |
+| 认证 | `costhub/hub/auth.py` | 管理员账户、口令散列、Cookie 会话 | 在 Hub 层访问 SQLite；只存口令散列和 token 摘要 |
 | L4 业务出口 | `costhub/integrations/` | 把 `Expense` 送到记账系统 / Excel / API / 报表 | 只依赖 `core`；幂等推送；不碰数据库 |
 | 内核 | `costhub/core/` | `RawRecord` / `Expense` 模型、注册表、错误类型 | 零依赖，任何层都可 import |
-| 接口 | `costhub/api/`, `costhub/cli.py` | HTTP / 命令行编排 | 只做参数校验与编排，不含业务口径 |
+| 接口 | `costhub/api/`, `costhub/cli.py` | HTTP / 命令行编排、登录鉴权、可视化系统设置 | 只做参数校验与编排，不含业务口径；设置脱敏后读写配置/账号文件 |
 | 展示 | `costhub/web/static/` | 看板前端（原生 JS + ECharts，无构建步骤） | 只依赖 `/api/*` 契约 |
 
 ### 数据模型
@@ -89,6 +90,10 @@ flags            标准化过程中的标记（金额缺失、交易编号合成
 raw              原始响应
 ```
 
+`Expense` 还提供业务视角的派生字段（`expense_business_fields()` / `ledger_rows()`）：
+`channel`（渠道展示名）、`api_key`、`maas_type`、`name`、`granularity_name`（日数据/月数据）、
+`period_label`（如「2026-12（整月汇总，截止 2026-12-31）」），用于明细表与业务 CSV 账本。
+
 ---
 
 ## 2. 数据流
@@ -110,7 +115,7 @@ raw              原始响应
 ```
 
 `ExpenseHub.import_records` 是同一套后半段流水线，只是把第 1 步换成「外部已经拿好的
-`RawRecord` 列表」——离线账单文件、演示数据、测试都走这条路。两条路径都会写
+`RawRecord` 列表」——离线账单文件、测试都走这条路。两条路径都会写
 `reconciliations` 和 `anomalies`。
 
 ### 2.2 出口
@@ -277,6 +282,26 @@ total_amount_base  ==  Σ detail_amount_base   →  ok
 
 ---
 
+### 3.6 复合维度与业务账本
+
+百炼等平台一次只能 `groupBy` 一个维度。`API_KEY_DETAIL` 复合维度通过
+`API_KEY_ID → MAAS_TYPE → BASE_MODEL` 逐层下钻，产出同时带三层归属的明细行；
+旧配置的 `MAAS_TYPE + BASE_MODEL + API_KEY_ID` 三件套由 `normalize_dimensions()`
+自动合并，采集成功后清理同一 `source + account` 下旧版单维度散落明细。
+下钻请求量由 `max_drill_calls` 限制；与顶层合计的差额补成「未拆分金额」记录，保证金额不丢。
+
+业务视角账本字段固定为 `channel / account / api_key / maas_type / name /
+granularity_name / period_label / amount / tax_amount`（见 `BUSINESS_LEDGER_FIELDS`）。
+`/api/export?format=csv` 与 `cli export` 的 CSV 输出使用 `ledger_rows()`：
+一批里同时有合计与明细时剔除合计行；整批只有合计行时保留；同一业务键按口径+日期分行，
+不跨天合并。明细行另带 `granularity_name` / `period_label`，防止把月记录（挂在当月 1 号）
+误读成某一天的数据。
+
+**明细视图过滤**：`/api/records` 与 `cli records` 默认隐藏金额为 0 的行
+（`/api/records?exclude_zero=false`、`cli records --include-zero` 可关闭）；导出与汇总口径不受影响。
+
+---
+
 ## 4. 扩展点
 
 | 想加什么 | 改哪里 | 怎么加 |
@@ -346,10 +371,12 @@ SQLite（WAL 模式），单文件，默认 `data/costhub.db`。
 | 表 | 用途 | 唯一键 |
 |---|---|---|
 | `expenses` | 标准化后的费用明细 | `UNIQUE(dedup_key)` |
+| `collect_runs` | 采集日志 | 无 |
+| `bill_archives` | 账单归档清单 | `UNIQUE(source, account, period, kind)` |
 | `reconciliations` | 对账结果 | `UNIQUE(source, account, period, granularity)` |
 | `anomalies` | 异常检测结果 | 无（按 `dedup_key + kind` 覆盖写） |
-| `archives` | 账单归档清单 | 无 |
-| `runs` | 采集日志 | 无 |
+| `users` | 管理员账户（PBKDF2-HMAC-SHA256 散列 + 盐） | `username` 唯一 |
+| `auth_sessions` | 登录会话（只存 token 的 SHA-256 摘要） | `token_hash` 主键 |
 
 写库统一走 `INSERT ... ON CONFLICT(dedup_key) DO UPDATE`，所以：
 
@@ -359,6 +386,8 @@ SQLite（WAL 模式），单文件，默认 `data/costhub.db`。
 归档文件按 `来源/账号/日期` 分桶写成 JSONL，放在 `archive_dir`，
 一份原始（`raw`）、一份标准化（`normalized`）。
 
+`users` / `auth_sessions` 是纯新增表，用 `CREATE TABLE IF NOT EXISTS` 建出，旧库打开时自动补齐。
+
 ---
 
 ## 6. HTTP API
@@ -366,15 +395,22 @@ SQLite（WAL 模式），单文件，默认 `data/costhub.db`。
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/health` | 健康检查、库路径、最后采集时间 |
-| GET | `/api/meta` | 账号、连接器、业务出口、供应商、分类、维度、日期范围 |
+| GET | `/api/meta` | 账号、连接器、业务出口、供应商、分类、维度、日期范围、`default_granularity` |
 | GET | `/api/summary` | 汇总：KPI + 趋势 + 按供应商/账号/分类拆分 |
-| GET | `/api/records` | 明细分页 |
-| GET | `/api/export` | 导出 CSV / JSONL |
+| GET | `/api/records` | 明细分页（默认隐藏 0 金额行；行内带业务视角字段） |
+| GET | `/api/export` | 导出 CSV（业务 9 列）/ JSONL |
 | GET | `/api/reconcile` | 对账结果 |
 | GET | `/api/anomalies` | 异常列表 |
 | GET | `/api/archives` | 归档清单 |
-| POST | `/api/collect` | 触发采集 |
+| POST | `/api/collect` | 触发采集（`granularity` 省略时取配置默认值） |
 | POST | `/api/push` | 推送到业务出口 |
+| GET | `/api/auth/status` | 初始化/登录状态（免登录） |
+| POST | `/api/auth/setup` / `login` / `logout` | 首次初始化/登录/登出（免登录） |
+| GET | `/api/auth/me` | 当前登录用户 |
+| POST | `/api/auth/password` | 修改登录密码 |
+| GET/PUT | `/api/settings` | 读取/更新脱敏后的配置与账号视图 |
+| POST/DELETE | `/api/settings/accounts*` | 账号增删改、默认账号、凭证检查 |
+| POST/DELETE | `/api/settings/integrations*` | 业务出口配置增改与停用 |
 
 `/api/summary` 除了新字段，还保留了一组**兼容旧看板**的别名键
 （`series` / `total` / `currency` / `by_dimension`），
@@ -382,6 +418,10 @@ SQLite（WAL 模式），单文件，默认 `data/costhub.db`。
 
 `/api/meta` 只返回连接器和业务出口的**元信息**（名字、label、必填参数），
 **绝不下发密钥**。
+
+除 `OPEN_API_PATHS`（健康检查、auth 状态/初始化/登录/登出）外，所有 `/api/*`
+都要求已登录；未登录返回 401。登录失败按 IP+用户名限流（5 分钟 5 次）。
+系统设置接口对密钥/请求头等敏感值返回掩码 `••••••`，提交时回传掩码表示保持不变。
 
 ### 粒度参数
 

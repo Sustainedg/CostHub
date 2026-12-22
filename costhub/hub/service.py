@@ -24,7 +24,13 @@ import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from ..core.errors import HubError
-from ..core.models import Expense, RawRecord
+from ..core.models import (
+    KEY_DETAIL_DIMENSION,
+    LEGACY_DETAIL_DIMENSIONS,
+    Expense,
+    RawRecord,
+    normalize_dimensions,
+)
 from ..connectors import create_connector
 from ..normalization.pipeline import Normalizer
 from ..normalization.rules import NormalizationRules
@@ -38,6 +44,7 @@ from .archive import (
 from .classify import classify_all
 from .db import (
     count_expenses,
+    delete_expenses_by_dimension_keys,
     list_anomalies,
     list_archives,
     list_reconciliations,
@@ -83,6 +90,7 @@ class CollectResult:
         self.updated: int = 0
         self.skipped: int = 0
         self.anomalies: int = 0
+        self.cleaned: int = 0
         self.reconciliations: int = 0
         self.reconcile_ok: int = 0
         self.reconcile_mismatch: int = 0
@@ -110,6 +118,7 @@ class CollectResult:
             "updated": self.updated,
             "skipped": self.skipped,
             "anomalies": self.anomalies,
+            "cleaned": self.cleaned,
             "reconciliations": self.reconciliations,
             "reconcile_ok": self.reconcile_ok,
             "reconcile_mismatch": self.reconcile_mismatch,
@@ -208,6 +217,12 @@ class ExpenseHub:
             )
         raw_records = list(raw_records or [])
         result.raw_count = len(raw_records)
+        try:
+            used_dims = normalize_dimensions(
+                conn_obj.requested_dimensions(dimensions) or []
+            )
+        except Exception:  # noqa: BLE001 - 假连接器可能没有该方法，不做清理
+            used_dims = []
 
         # 连接器解析时跳过的坏行/降级项（可定位到原始行）
         conn_warnings = getattr(conn_obj, "warnings", None)
@@ -256,6 +271,13 @@ class ExpenseHub:
         result.inserted = write["inserted"]
         result.updated = write["updated"]
         result.skipped = write["skipped"]
+        if KEY_DETAIL_DIMENSION in used_dims:
+            result.cleaned = delete_expenses_by_dimension_keys(
+                self.conn,
+                LEGACY_DETAIL_DIMENSIONS,
+                source=result.connector,
+                account=result.account,
+            )
 
         # ---- 6. 第三层：核对 ------------------------------------------- #
         recon = reconcile_expenses(expenses)

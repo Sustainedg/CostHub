@@ -141,6 +141,30 @@ CREATE TABLE IF NOT EXISTS reconciliations (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_reconcile_key
     ON reconciliations(source, account, period, granularity);
+
+-- 管理员账户（首次部署需初始化创建）与会话
+CREATE TABLE IF NOT EXISTS users (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    username    TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    password_salt TEXT NOT NULL,
+    role        TEXT NOT NULL DEFAULT 'admin',
+    created_at  TEXT,
+    updated_at  TEXT,
+    last_login_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS auth_sessions (
+    token_hash  TEXT PRIMARY KEY,
+    user_id     INTEGER NOT NULL,
+    created_at  TEXT,
+    expires_at  TEXT,
+    user_agent  TEXT,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON auth_sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_exp  ON auth_sessions(expires_at);
 """
 
 EXPENSE_COLUMNS = [
@@ -236,6 +260,50 @@ def upsert_expenses(
 
     conn.commit()
     return {"inserted": inserted, "updated": updated, "skipped": 0}
+
+
+def delete_expenses_by_dimension_keys(
+    conn: sqlite3.Connection,
+    dimensions: Iterable[str],
+    source: str = "",
+    account: str = "",
+) -> int:
+    """删除旧版按单维度拆分的明细行（仅删除 dimensions 只含这些 key 的行）。
+
+    复合维度 API_KEY_DETAIL 采集成功后，用它清理旧版 MAAS_TYPE / BASE_MODEL /
+    API_KEY_ID 三套散落明细；限定在同一 source + account 下，返回删除行数。
+    """
+    dims = {str(d) for d in (dimensions or []) if d}
+    if not dims:
+        return 0
+    sql = "SELECT dedup_key, dimensions FROM expenses"
+    clauses: List[str] = []
+    args: List[Any] = []
+    if source:
+        clauses.append("source = ?")
+        args.append(source)
+    if account:
+        clauses.append("account = ?")
+        args.append(account)
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    targets: List[str] = []
+    for row in conn.execute(sql, args).fetchall():
+        try:
+            dim = json.loads(row["dimensions"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        keys = set(dim.keys()) if isinstance(dim, dict) else set()
+        if keys and keys <= dims:
+            targets.append(row["dedup_key"])
+    if not targets:
+        return 0
+    placeholders = ",".join("?" for _ in targets)
+    cur = conn.execute(
+        f"DELETE FROM expenses WHERE dedup_key IN ({placeholders})", targets
+    )
+    conn.commit()
+    return int(cur.rowcount or 0)
 
 
 def log_run(
@@ -337,6 +405,8 @@ def _where(filters: Optional[Dict[str, Any]]) -> Tuple[str, List[Any]]:
     if filters.get("flags"):
         clauses.append("flags LIKE ?")
         args.append(f"%{filters['flags']}%")
+    if filters.get("exclude_zero"):
+        clauses.append("amount_base IS NOT NULL AND amount_base <> 0")
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     return where, args
 

@@ -17,10 +17,11 @@
 
 from __future__ import annotations
 
+import calendar
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 # --------------------------------------------------------------------------- #
 # 枚举
@@ -84,10 +85,16 @@ CATEGORY_NAMES: Dict[str, str] = {c["code"]: c["name"] for c in CATEGORIES}
 # --------------------------------------------------------------------------- #
 # 维度字典（百炼等厂商提供的业务分组维度）
 # --------------------------------------------------------------------------- #
+KEY_DETAIL_DIMENSION = "API_KEY_DETAIL"
+# 旧版同时采集这三个维度时，同一笔费用会被拆成三套对不上的明细；
+# 合并成 API_KEY_DETAIL 后，每条记录同时归属到具体 API Key / 业务类型 / 基础模型。
+LEGACY_DETAIL_DIMENSIONS = ("MAAS_TYPE", "BASE_MODEL", "API_KEY_ID")
+
 DIMENSIONS: List[Dict[str, str]] = [
     {"code": "MAAS_TYPE", "name": "业务类型"},
     {"code": "BASE_MODEL", "name": "基础模型"},
     {"code": "API_KEY_ID", "name": "API Key"},
+    {"code": KEY_DETAIL_DIMENSION, "name": "Key 模型明细"},
     {"code": "WORKSPACE_ID", "name": "业务空间"},
     {"code": "FEE_TYPE", "name": "费用类型"},
     {"code": "CHARGE_TYPE", "name": "付费方式"},
@@ -98,6 +105,79 @@ DIMENSIONS: List[Dict[str, str]] = [
     {"code": "PROJECT", "name": "项目"},
 ]
 DIMENSION_NAMES: Dict[str, str] = {d["code"]: d["name"] for d in DIMENSIONS}
+
+# 复合维度下钻没问到某一层时的兜底文案（集中在这里，禁止散落到采集器）。
+UNSPECIFIED_LABELS: Dict[str, str] = {
+    "api_key": "未命名 Key",
+    "maas_type": "未细分业务类型",
+    "base_model": "未细分模型",
+    "amount": "未拆分金额",
+}
+
+# 粒度展示名：明细里必须写清这一行是「某一天」还是「整月汇总」，
+# 否则月记录挂在当月 1 号，会被误读成某月 1 日一天的花费。
+GRANULARITY_NAMES: Dict[str, str] = {
+    "DAY": "日数据",
+    "MONTH": "月数据",
+}
+
+# 渠道（source）-> 业务展示名；未知来源原样返回，不丢信息。
+CHANNEL_NAMES: Dict[str, str] = {
+    "aliyun_bailian": "阿里云",
+    "modelstudio": "阿里云",
+    "aliyun_cloud": "阿里云",
+    "deepseek": "DeepSeek",
+    "openai": "OpenAI",
+    "aws": "AWS",
+    "stripe": "Stripe",
+    "saas": "SaaS 应用",
+}
+
+
+def period_label(date: str, granularity: str) -> str:
+    """把 (period, granularity) 说成人能看懂的口径描述。
+
+    DAY   -> ``2026-12-04（当天数据）``
+    MONTH -> ``2026-12（整月汇总，截止 2026-12-31）``
+
+    月记录挂在当月 1 号（存储约定），这里只做展示翻译，不改存储值。
+    """
+    g = (granularity or "").upper()
+    if g == "MONTH" and date and len(date) >= 7:
+        month = date[:7]
+        try:
+            last = calendar.monthrange(int(date[:4]), int(date[5:7]))[1]
+            return f"{month}（整月汇总，截止 {month}-{last:02d}）"
+        except (ValueError, TypeError):
+            return f"{month}（整月汇总）"
+    if g == "DAY":
+        return f"{date}（当天数据）"
+    return date or ""
+
+
+def normalize_dimensions(dims: Optional[Iterable[str]]) -> List[str]:
+    """把旧版「API Key + 业务类型 + 基础模型」三维度合并为复合维度。
+
+    三者分别 groupBy 时，同一笔钱会被拆成三套互不对应的记录；合并成
+    ``API_KEY_DETAIL`` 后，每条明细同时带三层归属。只配了其中一部分
+    维度的用户保持原样，不改变既有口径。
+    """
+    out: List[str] = []
+    for d in dims or []:
+        if d and str(d) not in out:
+            out.append(str(d))
+    if all(d in out for d in LEGACY_DETAIL_DIMENSIONS):
+        out = [d for d in out if d not in LEGACY_DETAIL_DIMENSIONS]
+        if KEY_DETAIL_DIMENSION not in out:
+            out.append(KEY_DETAIL_DIMENSION)
+    return out
+
+
+def channel_name(source: Optional[str]) -> str:
+    """内部 source 转业务渠道名；未知来源优先回落到统一供应商名。"""
+    if not source:
+        return ""
+    return CHANNEL_NAMES.get(source) or VENDOR_NAMES.get(source) or source
 
 # --------------------------------------------------------------------------- #
 # 连接器运行期注册的元数据（连接器包导入后自动填充）
@@ -393,12 +473,71 @@ LEDGER_FIELDS: List[str] = [
     "unit",
     "granularity",
     "record_type",
+    "channel",
+    "api_key",
+    "maas_type",
+    "name",
+    "granularity_name",
+    "period_label",
 ]
+
+#: 业务视角账本列（渠道 / 账号 / Key / 业务类型 / 名称 / 数据口径 / 日期 / 金额 / 税）
+BUSINESS_LEDGER_FIELDS: List[str] = [
+    "channel",
+    "account",
+    "api_key",
+    "maas_type",
+    "name",
+    "granularity_name",
+    "period_label",
+    "amount",
+    "tax_amount",
+]
+
+
+def expense_business_fields(expense: Expense) -> Dict[str, Any]:
+    """Expense -> 业务视角的派生字段（渠道 / Key / 业务类型 / 名称 / 口径标签）。"""
+    dims = expense.dimensions or {}
+    raw = expense.raw or {}
+    api_key = str(
+        dims.get("API_KEY_ID")
+        or dims.get("api_key")
+        or raw.get("api_key")
+        or ""
+    )
+    maas_type = str(
+        raw.get("maas_type_name")
+        or dims.get("MAAS_TYPE_NAME")
+        or raw.get("maas_type")
+        or dims.get("MAAS_TYPE")
+        or dims.get("maas_type")
+        or ""
+    )
+    if not maas_type and "MAAS_TYPE" in dims:
+        maas_type = expense.item or str(dims.get("MAAS_TYPE") or "")
+    base_model = str(dims.get("BASE_MODEL", "") or "")
+    name = str(
+        raw.get("base_model_name")
+        or dims.get("BASE_MODEL_NAME")
+        or expense.item
+        or base_model
+        or ""
+    )
+    return {
+        "channel": channel_name(expense.source),
+        "api_key": api_key,
+        "maas_type": maas_type,
+        "name": name,
+        "granularity_name": GRANULARITY_NAMES.get(
+            (expense.granularity or "").upper(), expense.granularity or ""
+        ),
+        "period_label": period_label(expense.period, expense.granularity),
+    }
 
 
 def expense_to_ledger_row(expense: Expense) -> Dict[str, Any]:
     """Expense -> 账本行（字典，值已转成字符串/数字）。"""
-    return {
+    row = {
         "period": expense.period,
         "occurred_at": expense.occurred_at,
         "account": expense.account,
@@ -419,6 +558,53 @@ def expense_to_ledger_row(expense: Expense) -> Dict[str, Any]:
         "granularity": expense.granularity,
         "record_type": expense.record_type,
     }
+    row.update(expense_business_fields(expense))
+    return row
+
+
+def ledger_rows(expenses: Iterable[Expense]) -> List[Dict[str, Any]]:
+    """把一批 Expense 转成业务视角 9 列账本行。
+
+    - 同时存在明细与合计行时剔除合计行（避免重复计钱）；整批只有合计行时保留；
+    - 同一业务键按「口径 + 日期」分组累加，不跨日、不跨月合并；
+    - 返回字段固定为 :data:`BUSINESS_LEDGER_FIELDS`。
+    """
+    recs = list(expenses or [])
+    has_detail = any(r.record_type != RECORD_TYPE_TOTAL for r in recs)
+    buckets: Dict[tuple, Dict[str, Any]] = {}
+    for expense in recs:
+        if expense.record_type == RECORD_TYPE_TOTAL and has_detail:
+            continue
+        biz = expense_business_fields(expense)
+        row = {
+            "channel": biz["channel"],
+            "account": expense.account or "",
+            "api_key": biz["api_key"],
+            "maas_type": biz["maas_type"],
+            "name": biz["name"],
+            "granularity_name": biz["granularity_name"],
+            "period_label": biz["period_label"],
+            "amount": "" if expense.amount is None else expense.amount,
+            "tax_amount": "" if expense.tax_amount is None else expense.tax_amount,
+        }
+        key = (
+            row["channel"],
+            row["account"],
+            row["api_key"],
+            row["maas_type"],
+            row["name"],
+            row["granularity_name"],
+            row["period_label"],
+        )
+        existing = buckets.get(key)
+        if existing is None:
+            buckets[key] = row
+            continue
+        for col in ("amount", "tax_amount"):
+            if row[col] == "":
+                continue
+            existing[col] = round(float(existing[col] or 0) + float(row[col]), 6)
+    return [buckets[k] for k in sorted(buckets)]
 
 
 __all__ = [
@@ -434,6 +620,15 @@ __all__ = [
     "CATEGORY_NAMES",
     "DIMENSIONS",
     "DIMENSION_NAMES",
+    "KEY_DETAIL_DIMENSION",
+    "LEGACY_DETAIL_DIMENSIONS",
+    "UNSPECIFIED_LABELS",
+    "GRANULARITY_NAMES",
+    "CHANNEL_NAMES",
+    "period_label",
+    "normalize_dimensions",
+    "channel_name",
+    "expense_business_fields",
     "CONNECTOR_METADATA",
     "CONNECTOR_VENDOR_ALIASES",
     "CONNECTOR_DEFAULT_VENDORS",
@@ -443,5 +638,7 @@ __all__ = [
     "Expense",
     "compute_dedup_key",
     "LEDGER_FIELDS",
+    "BUSINESS_LEDGER_FIELDS",
     "expense_to_ledger_row",
+    "ledger_rows",
 ]

@@ -1,0 +1,5 @@
+# 部署最小集：跑起看板 + 采集 + 投递所需（不含 pytest）
+alibabacloud_modelstudio20260210>=2.2.5
+alibabacloud_credentials>=1.0.13
+fastapi
+uvicorn

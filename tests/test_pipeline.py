@@ -27,6 +27,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -1451,19 +1452,34 @@ class TestApiLayer(unittest.TestCase):
     def setUp(self):
         from fastapi.testclient import TestClient
 
+        from costhub.api import app as app_module
         from costhub.api.app import create_app
 
         self.tmp = tempfile.mkdtemp(prefix="costhub-api-")
         self.db_path = os.path.join(self.tmp, "api.db")
 
-        cfg = Config.load("__no_such_config__.json")
-        cfg.data["db_path"] = self.db_path
-        cfg.data["archive_dir"] = os.path.join(self.tmp, "archive")
-        cfg.data["accounts_file"] = os.path.join(self.tmp, "accounts.json")
+        cfg_path = os.path.join(self.tmp, "config.json")
+        with open(cfg_path, "w", encoding="utf-8") as fh:
+            json.dump(
+                {
+                    "db_path": self.db_path,
+                    "archive_dir": os.path.join(self.tmp, "archive"),
+                    "accounts_file": os.path.join(self.tmp, "accounts.json"),
+                },
+                fh,
+            )
+        cfg = Config.load(cfg_path)
         self.config = cfg
 
         app = create_app(cfg)
         self.client = TestClient(app)
+        with app_module._LOGIN_LOCK:
+            app_module._LOGIN_FAILS.clear()
+        setup = self.client.post(
+            "/api/auth/setup",
+            json={"username": "admin", "password": "SyntheticPass123!"},
+        )
+        self.assertEqual(setup.status_code, 200)
 
         hub = ExpenseHub(db_path=self.db_path, config=cfg.data)
         try:
@@ -1653,6 +1669,631 @@ class TestApiLayer(unittest.TestCase):
         self.assertNotIn("sk-fake-secret-123456", body["message"])
         self.assertIn("***", body["message"])
 
+    def test_meta_no_demo_account_and_default_granularity(self):
+        body = self.client.get("/api/meta").json()
+        self.assertEqual(body["accounts"], [])
+        self.assertEqual(body["default_granularity"], "DAY")
+        r = self.client.post("/api/collect", json={})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("账号", r.json()["detail"])
+
+    def test_records_business_fields_and_zero_filter(self):
+        hub = ExpenseHub(db_path=self.db_path, config=self.config.data)
+        try:
+            hub.import_records(
+                [
+                    make_raw(
+                        transaction_id="z1", source="aliyun_bailian",
+                        vendor="aliyun_bailian", account="prod",
+                        occurred_at="2026-12-03", amount=0.0, currency="CNY",
+                        item="zero-row",
+                    )
+                ],
+                source="aliyun_bailian",
+                account="prod",
+                archive=False,
+            )
+        finally:
+            hub.close()
+        body = self.client.get("/api/records", params={"limit": 100}).json()
+        self.assertEqual(body["total"], 2)
+        self.assertTrue(all(i["amount"] not in (0, 0.0, None) for i in body["items"]))
+        first = body["items"][0]
+        for key in ("channel", "api_key", "maas_type", "name",
+                    "granularity_name", "period_label"):
+            self.assertIn(key, first)
+        self.assertIn("当天数据", first["period_label"])
+        visible = self.client.get(
+            "/api/records", params={"exclude_zero": False}
+        ).json()
+        self.assertEqual(visible["total"], 3)
+
+    def test_export_business_csv_and_jsonl(self):
+        from costhub.core.models import BUSINESS_LEDGER_FIELDS
+
+        resp = self.client.get("/api/export", params={"format": "csv"})
+        self.assertEqual(resp.status_code, 200)
+        lines = resp.text.strip().splitlines()
+        self.assertEqual(
+            lines[0].lstrip("\ufeff").split(","), BUSINESS_LEDGER_FIELDS
+        )
+        self.assertEqual(len(lines), 3)  # 表头 + 2 条 detail 费用
+
+        j = self.client.get("/api/export", params={"format": "jsonl"})
+        self.assertEqual(j.status_code, 200)
+        items = [json.loads(line) for line in j.text.strip().splitlines() if line]
+        self.assertEqual(len(items), 2)
+        self.assertIn("channel", items[0])
+        self.assertIn("period_label", items[0])
+
+
+class TestAuthAndSettings(unittest.TestCase):
+    """登录认证 + 可视化系统设置（全流程走 API）。"""
+
+    def setUp(self):
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError:  # pragma: no cover
+            self.skipTest("需要 fastapi / httpx")
+        from costhub.api import app as app_module
+        from costhub.api.app import create_app
+
+        with app_module._LOGIN_LOCK:
+            app_module._LOGIN_FAILS.clear()
+        self.tmp = tempfile.mkdtemp(prefix="costhub-auth-")
+        self.db_path = os.path.join(self.tmp, "api.db")
+        self.accounts_file = os.path.join(self.tmp, "accounts.json")
+        self.config_file = os.path.join(self.tmp, "config.json")
+        with open(self.config_file, "w", encoding="utf-8") as fh:
+            json.dump(
+                {
+                    "db_path": self.db_path,
+                    "accounts_file": self.accounts_file,
+                    "archive_dir": os.path.join(self.tmp, "archive"),
+                },
+                fh,
+            )
+        self.cfg = Config.load(self.config_file)
+        self.app = create_app(self.cfg)
+        self.client = TestClient(self.app)
+        r = self.client.post(
+            "/api/auth/setup",
+            json={
+                "username": "admin",
+                "password": "SyntheticPass123!",
+            },
+        )
+        self.assertEqual(r.status_code, 200)
+        self.app_module = app_module
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_auth_gate_and_login(self):
+        from fastapi.testclient import TestClient
+
+        c = TestClient(self.app)
+        self.assertEqual(c.get("/api/summary").status_code, 401)
+        st = c.get("/api/auth/status").json()
+        self.assertFalse(st["setup_required"])
+        self.assertFalse(st["authenticated"])
+        self.assertEqual(
+            c.post(
+                "/api/auth/setup",
+                json={"username": "x2", "password": "SyntheticPass999!"},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            c.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "BadPass999"},
+            ).status_code,
+            401,
+        )
+        ok = c.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "SyntheticPass123!"},
+        )
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(c.get("/api/summary").status_code, 200)
+        self.assertEqual(c.post("/api/auth/logout").status_code, 200)
+        self.assertEqual(c.get("/api/summary").status_code, 401)
+
+    def test_login_rate_limit(self):
+        from fastapi.testclient import TestClient
+
+        c = TestClient(self.app)
+        for _ in range(5):
+            r = c.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "BadPass999"},
+            )
+            self.assertEqual(r.status_code, 401)
+        r = c.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "BadPass999"},
+        )
+        self.assertEqual(r.status_code, 429)
+        self.assertIn("登录失败次数过多", r.json()["detail"])
+
+    def test_settings_config_update_and_dimension_merge(self):
+        r = self.client.put(
+            "/api/settings",
+            json={"config": {"top_num": 5, "region": "cn-hangzhou", "dimensions": ["MAAS_TYPE"]}},
+        )
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["config"]["top_num"], 5)
+        self.assertEqual(body["config"]["region"], "cn-hangzhou")
+        self.assertEqual(body["config"]["dimensions"], ["MAAS_TYPE"])
+        bad = self.client.put("/api/settings", json={"config": {"top_num": 99}})
+        self.assertEqual(bad.status_code, 400)
+        merged = self.client.put(
+            "/api/settings",
+            json={"config": {"dimensions": ["MAAS_TYPE", "BASE_MODEL", "API_KEY_ID"]}},
+        ).json()
+        self.assertEqual(merged["config"]["dimensions"], ["API_KEY_DETAIL"])
+
+    def test_settings_account_masking_and_default(self):
+        r = self.client.post(
+            "/api/settings/accounts",
+            json={
+                "name": "prod",
+                "connector": "aliyun_bailian",
+                "description": "生产",
+                "credential_mode": "ak",
+                "access_key_id": "synthetic-ak-id",
+                "access_key_secret": "synthetic-ak-secret",
+            },
+        )
+        self.assertEqual(r.status_code, 200)
+        account = r.json()["accounts"][0]
+        self.assertEqual(account["access_key_secret"], "••••••")
+        self.assertTrue(account["default"])
+        # 回传掩码 = 保持原值不变
+        r = self.client.post(
+            "/api/settings/accounts",
+            json={
+                "name": "prod",
+                "connector": "aliyun_bailian",
+                "credential_mode": "ak",
+                "access_key_id": "••••••",
+                "access_key_secret": "••••••",
+            },
+        )
+        self.assertEqual(r.status_code, 200)
+        with open(self.accounts_file, encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.assertEqual(data["accounts"]["prod"]["access_key_secret"], "synthetic-ak-secret")
+        # 编辑其它字段时保住手工写入的 endpoint
+        data["accounts"]["prod"]["endpoint"] = "https://modelstudio.cn-beijing.aliyuncs.com"
+        with open(self.accounts_file, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        r = self.client.post(
+            "/api/settings/accounts",
+            json={
+                "name": "prod",
+                "connector": "aliyun_bailian",
+                "credential_mode": "ak",
+                "description": "改名了",
+            },
+        )
+        self.assertEqual(r.status_code, 200)
+        with open(self.accounts_file, encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.assertEqual(
+            data["accounts"]["prod"]["endpoint"],
+            "https://modelstudio.cn-beijing.aliyuncs.com",
+        )
+        self.assertEqual(data["accounts"]["prod"]["description"], "改名了")
+        deleted = self.client.delete("/api/settings/accounts/prod")
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(deleted.json()["accounts"], [])
+
+    def test_settings_integration_masking_and_disable(self):
+        r = self.client.post(
+            "/api/settings/integrations",
+            json={
+                "name": "api",
+                "enabled": True,
+                "url": "https://example.invalid/hook",
+                "token_env": "MY_API_TOKEN",
+                "token": "synthetic-webhook-token",
+                "timeout": 15,
+            },
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(
+            r.json()["config"]["integrations"]["api"]["token"], "••••••"
+        )
+        # 掩码回传保持原值
+        r = self.client.post(
+            "/api/settings/integrations",
+            json={
+                "name": "api",
+                "enabled": True,
+                "url": "https://example.invalid/hook",
+                "token": "••••••",
+            },
+        )
+        self.assertEqual(r.status_code, 200)
+        with open(self.config_file, encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.assertEqual(
+            data["integrations"]["api"]["token"], "synthetic-webhook-token"
+        )
+        deleted = self.client.delete("/api/settings/integrations/api")
+        self.assertEqual(deleted.status_code, 200)
+        self.assertFalse(
+            deleted.json()["config"]["integrations"]["api"].get("enabled")
+        )
+
+    def test_collect_uses_config_granularity_when_omitted(self):
+        from unittest import mock
+
+        with open(self.accounts_file, "w", encoding="utf-8") as fh:
+            json.dump(
+                {
+                    "default": "prod",
+                    "accounts": {
+                        "prod": {
+                            "connector": "aliyun_bailian",
+                            "access_key_id": "synthetic-ak",
+                            "access_key_secret": "synthetic-ak-secret",
+                        }
+                    },
+                },
+                fh,
+            )
+        seen = {}
+
+        class FakeResult:
+            def to_dict(self):
+                return {
+                    "expense_count": 0,
+                    "inserted": 0,
+                    "updated": 0,
+                    "duplicates": 0,
+                    "cleaned": 0,
+                    "amount_base": 0.0,
+                    "base_currency": "CNY",
+                    "anomalies": 0,
+                    "reconcile_mismatch": 0,
+                    "warnings": [],
+                }
+
+        def fake_collect(self_hub, **kwargs):
+            seen["granularity"] = kwargs.get("granularity")
+            return FakeResult()
+
+        with mock.patch("costhub.hub.ExpenseHub.collect", fake_collect):
+            self.client.put("/api/settings", json={"config": {"granularity": "MONTH"}})
+            r = self.client.post("/api/collect", json={})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(seen["granularity"], "MONTH")
+            self.assertEqual(r.json()["granularity"], "MONTH")
+            r = self.client.post("/api/collect", json={"granularity": "DAY"})
+            self.assertEqual(seen["granularity"], "DAY")
+            bad = self.client.post("/api/collect", json={"granularity": "WEEK"})
+            self.assertEqual(bad.status_code, 400)
+
+    def test_change_password(self):
+        from fastapi.testclient import TestClient
+
+        r = self.client.post(
+            "/api/auth/password",
+            json={
+                "old_password": "SyntheticPass123!",
+                "new_password": "{{SECRET_abc99999}}",
+            },
+        )
+        self.assertEqual(r.status_code, 200)
+        c = TestClient(self.app)
+        self.assertEqual(
+            c.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "SyntheticPass123!"},
+            ).status_code,
+            401,
+        )
+        self.assertEqual(
+            c.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "{{SECRET_abc99999}}"},
+            ).status_code,
+            200,
+        )
+
+
+class TestKeyDetailDimension(unittest.TestCase):
+    """复合维度 API_KEY_DETAIL：Key × 业务类型 × 基础模型。"""
+
+    def test_normalize_dimensions_merges_legacy_triple(self):
+        from costhub.core.models import KEY_DETAIL_DIMENSION, normalize_dimensions
+
+        out = normalize_dimensions(["MAAS_TYPE", "BASE_MODEL", "API_KEY_ID"])
+        self.assertIn(KEY_DETAIL_DIMENSION, out)
+        self.assertNotIn("MAAS_TYPE", out)
+        self.assertNotIn("BASE_MODEL", out)
+        self.assertNotIn("API_KEY_ID", out)
+        self.assertEqual(normalize_dimensions(["MAAS_TYPE"]), ["MAAS_TYPE"])
+        self.assertEqual(normalize_dimensions(None), [])
+
+    def test_key_detail_drill_down(self):
+        from costhub.connectors.aliyun_bailian import AliyunBailianConnector
+
+        def fake_fetch(start, end, granularity, group_by, filters=None, **kw):
+            if group_by == "API_KEY_ID":
+                return {"resultByTime": [{
+                    "date": "2026-12-01", "amount": 12.0, "currency": "CNY",
+                    "details": [{"key": "sk-1", "name": "Key One", "amount": 12.0,
+                                 "pretaxAmount": 10.0, "taxAmount": 2.0}],
+                }]}
+            if group_by == "MAAS_TYPE":
+                return {"resultByTime": [{
+                    "date": "2026-12-01", "amount": 12.0, "currency": "CNY",
+                    "details": [{"key": "inference", "name": "模型调用", "amount": 12.0,
+                                 "pretaxAmount": 10.0, "taxAmount": 2.0}],
+                }]}
+            return {"resultByTime": [{
+                "date": "2026-12-01", "amount": 12.0, "currency": "CNY",
+                "details": [
+                    {"key": "qwen-max", "name": "Qwen Max", "amount": 7.0},
+                    {"key": "qwen-plus", "name": "Qwen Plus", "amount": 5.0},
+                ],
+            }]}
+
+        c = AliyunBailianConnector("prod", {})
+        c._fetch_trend = fake_fetch
+        recs = c.collect("2026-12-01", "2026-12-01", "DAY", ["API_KEY_DETAIL"])
+        totals = [r for r in recs if r.record_type == RECORD_TYPE_TOTAL]
+        self.assertEqual(len(totals), 1)
+        self.assertAlmostEqual(totals[0].amount, 12.0)
+        details = [r for r in recs if r.record_type == RECORD_TYPE_DETAIL]
+        self.assertEqual(len(details), 2)
+        keys = sorted(r.dimensions["API_KEY_DETAIL"] for r in details)
+        self.assertEqual(keys, ["sk-1|inference|qwen-max", "sk-1|inference|qwen-plus"])
+        self.assertAlmostEqual(sum(r.amount for r in details), 12.0)
+        self.assertIn("Key One", details[0].item)
+
+    def test_key_detail_budget_and_truncation(self):
+        from costhub.connectors.aliyun_bailian import AliyunBailianConnector
+
+        calls = {"n": 0}
+        def fake_fetch_budget(start, end, granularity, group_by, filters=None, **kw):
+            calls["n"] += 1
+            return {"resultByTime": [{
+                "date": "2026-12-01", "amount": 5.0, "currency": "CNY",
+                "details": [{"key": "sk-9", "name": "Key Nine", "amount": 5.0}],
+            }]}
+
+        c = AliyunBailianConnector("prod", {"max_drill_calls": 1})
+        c._fetch_trend = fake_fetch_budget
+        recs = c.collect("2026-12-01", "2026-12-01", "DAY", ["API_KEY_DETAIL"])
+        details = [r for r in recs if r.record_type == RECORD_TYPE_DETAIL]
+        self.assertEqual(len(details), 1)
+        self.assertEqual(details[0].dimensions["API_KEY_DETAIL"], "sk-9||")
+        self.assertEqual(calls["n"], 1)
+
+        def fake_fetch_gap(start, end, granularity, group_by, filters=None, **kw):
+            if group_by == "API_KEY_ID":
+                return {"resultByTime": [{
+                    "date": "2026-12-01", "amount": 10.0, "currency": "CNY",
+                    "details": [{"key": "sk-1", "name": "Key One", "amount": 8.0}],
+                }]}
+            if group_by == "MAAS_TYPE":
+                return {"resultByTime": [{
+                    "date": "2026-12-01", "amount": 8.0, "currency": "CNY",
+                    "details": [{"key": "inference", "name": "模型调用", "amount": 8.0}],
+                }]}
+            return {"resultByTime": [{
+                "date": "2026-12-01", "amount": 8.0, "currency": "CNY",
+                "details": [{"key": "qwen-max", "name": "Qwen Max", "amount": 8.0}],
+            }]}
+
+        c2 = AliyunBailianConnector("prod", {})
+        c2._fetch_trend = fake_fetch_gap
+        recs2 = c2.collect("2026-12-01", "2026-12-01", "DAY", ["API_KEY_DETAIL"])
+        details2 = [r for r in recs2 if r.record_type == RECORD_TYPE_DETAIL]
+        self.assertAlmostEqual(sum(r.amount for r in details2), 10.0, places=6)
+        gap = [r for r in details2 if r.dimensions["API_KEY_DETAIL"] == "||"]
+        self.assertEqual(len(gap), 1)
+        self.assertAlmostEqual(gap[0].amount, 2.0, places=6)
+
+    def test_key_detail_multiple_maas_types_same_key_same_day(self):
+        from costhub.connectors.aliyun_bailian import AliyunBailianConnector
+
+        def fake_fetch(start, end, granularity, group_by, filters=None, **kw):
+            if group_by == "API_KEY_ID":
+                return {"resultByTime": [{
+                    "date": "2026-12-01", "amount": 10.0, "currency": "CNY",
+                    "details": [{"key": "sk-1", "name": "Key One", "amount": 10.0}],
+                }]}
+            if group_by == "MAAS_TYPE":
+                return {"resultByTime": [{
+                    "date": "2026-12-01", "amount": 10.0, "currency": "CNY",
+                    "details": [
+                        {"key": "inference", "name": "模型调用", "amount": 7.0},
+                        {"key": "training", "name": "模型训练", "amount": 3.0},
+                    ],
+                }]}
+            maas = ""
+            for code, values in (filters or []):
+                if code == "MAAS_TYPE":
+                    maas = values[0]
+            model = "qwen-max" if maas == "inference" else "qwen-train"
+            amount = 7.0 if maas == "inference" else 3.0
+            return {"resultByTime": [{
+                "date": "2026-12-01", "amount": amount, "currency": "CNY",
+                "details": [{"key": model, "name": model, "amount": amount}],
+            }]}
+
+        c = AliyunBailianConnector("prod", {})
+        c._fetch_trend = fake_fetch
+        recs = c.collect("2026-12-01", "2026-12-01", "DAY", ["API_KEY_DETAIL"])
+        details = [r for r in recs if r.record_type == RECORD_TYPE_DETAIL]
+        self.assertEqual(len(details), 2)
+        keys = sorted(r.dimensions["API_KEY_DETAIL"] for r in details)
+        self.assertEqual(
+            keys, ["sk-1|inference|qwen-max", "sk-1|training|qwen-train"]
+        )
+        self.assertAlmostEqual(sum(r.amount for r in details), 10.0, places=6)
+
+    def test_collect_cleans_legacy_split_rows(self):
+        from costhub.hub.service import ExpenseHub
+
+        tmp = tempfile.mkdtemp(prefix="costhub-clean-")
+        try:
+            hub = ExpenseHub(
+                db_path=os.path.join(tmp, "c.db"),
+                config={"archive_dir": os.path.join(tmp, "archive")},
+            )
+            try:
+                legacy = [
+                    make_raw(transaction_id="l1", dimensions={"API_KEY_ID": "k1"}, amount=1.0),
+                    make_raw(transaction_id="l2", dimensions={"BASE_MODEL": "m1"}, amount=1.0),
+                    make_raw(transaction_id="l3", dimensions={"MAAS_TYPE": "inference"}, amount=1.0),
+                ]
+                hub.import_records(legacy, source="aliyun_bailian", account="prod", archive=False)
+
+                class FakeConnector:
+                    name = "aliyun_bailian"
+                    account = "prod"
+                    warnings = []
+
+                    def requested_dimensions(self, dims=None):
+                        return ["API_KEY_DETAIL"]
+
+                    def collect(self, start, end, granularity="DAY", dimensions=None):
+                        return [make_raw(
+                            transaction_id="new1",
+                            dimensions={
+                                "API_KEY_DETAIL": "k1|inference|m1",
+                                "API_KEY_ID": "k1",
+                                "MAAS_TYPE": "inference",
+                                "BASE_MODEL": "m1",
+                            },
+                            amount=1.0,
+                        )]
+
+                res = hub.collect(
+                    FakeConnector(), account="prod",
+                    start="2026-12-01", end="2026-12-01", archive=False,
+                )
+                self.assertEqual(res.cleaned, 3)
+                rows = hub.records(source="aliyun_bailian", record_type="")
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0].dimensions.get("API_KEY_DETAIL"), "k1|inference|m1")
+            finally:
+                hub.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestCredentialGuard(unittest.TestCase):
+    """凭证必须来自账号显式配置，不静默回落环境变量默认凭证链。"""
+
+    def test_accounts_template_is_empty(self):
+        from costhub.accounts import accounts_template
+
+        tpl = accounts_template()
+        self.assertEqual(tpl["accounts"], {})
+        self.assertIsNone(tpl["default"])
+
+    def test_env_credentials_require_explicit_names(self):
+        from costhub.accounts import AccountError, resolve_credentials
+
+        env = {
+            "ALIBABA_CLOUD_ACCESS_KEY_ID": "synthetic-env-ak",
+            "ALIBABA_CLOUD_ACCESS_KEY_SECRET": "synthetic-env-sk",
+            "OPENAI_API_KEY": "synthetic-openai-key",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            with self.assertRaises(AccountError):
+                resolve_credentials({"connector": "aliyun_bailian"}, "prod")
+            cred = resolve_credentials(
+                {
+                    "connector": "aliyun_bailian",
+                    "ak_env": "ALIBABA_CLOUD_ACCESS_KEY_ID",
+                    "sk_env": "ALIBABA_CLOUD_ACCESS_KEY_SECRET",
+                },
+                "prod",
+            )
+            self.assertEqual(cred["access_key_id"], "synthetic-env-ak")
+            with self.assertRaises(AccountError):
+                resolve_credentials({"connector": "openai"}, "oa")
+            cred2 = resolve_credentials(
+                {"connector": "openai", "api_key_env": "OPENAI_API_KEY"}, "oa"
+            )
+            self.assertEqual(cred2["api_key"], "synthetic-openai-key")
+
+
+class TestBusinessLedger(unittest.TestCase):
+    """业务视角账本行：渠道 / Key / 业务类型 / 名称 / 数据口径 / 日期。"""
+
+    def _expense(self, day, amount, **kwargs):
+        gran = kwargs.pop("granularity", "DAY")
+        period = kwargs.pop("period", day)
+        return make_expense(
+            1, amount=amount, period=period, granularity=gran,
+            source="aliyun_bailian", vendor="aliyun_bailian", account="prod",
+            item="Key One · 模型调用 · Qwen Max",
+            dimensions={
+                "API_KEY_DETAIL": "sk-1|inference|qwen-max",
+                "API_KEY_ID": "sk-1",
+                "MAAS_TYPE": "inference",
+                "BASE_MODEL": "qwen-max",
+            },
+            raw={
+                "api_key_name": "Key One",
+                "maas_type_name": "模型调用",
+                "base_model_name": "Qwen Max",
+            },
+            **kwargs,
+        )
+
+    def test_business_columns_and_labels(self):
+        from costhub.core.models import (
+            BUSINESS_LEDGER_FIELDS,
+            LEDGER_FIELDS,
+            ledger_rows,
+        )
+
+        for field in BUSINESS_LEDGER_FIELDS:
+            self.assertIn(field, LEDGER_FIELDS)
+        recs = [
+            self._expense("2026-12-01", 6.0, tax_amount=1.0),
+            self._expense("2026-12-02", 12.0, tax_amount=2.0),
+            make_expense(9, amount=100.0, period="2026-12-01", record_type=RECORD_TYPE_TOTAL,
+                         item="合计", source="aliyun_bailian", vendor="aliyun_bailian"),
+        ]
+        rows = ledger_rows(recs)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(set(rows[0]), set(BUSINESS_LEDGER_FIELDS))
+        self.assertEqual(rows[0]["channel"], "阿里云")
+        self.assertEqual(rows[0]["api_key"], "sk-1")
+        self.assertEqual(rows[0]["maas_type"], "模型调用")
+        self.assertEqual(rows[0]["name"], "Qwen Max")
+        self.assertEqual(rows[0]["granularity_name"], "日数据")
+        self.assertIn("当天数据", rows[0]["period_label"])
+        self.assertTrue(all(r["name"] != "合计" for r in rows))
+        self.assertEqual(sorted(r["amount"] for r in rows), [6.0, 12.0])
+
+        month_rows = ledger_rows([
+            self._expense("2026-12-01", 10.0, granularity="MONTH", period="2026-12-01")
+        ])
+        self.assertEqual(month_rows[0]["granularity_name"], "月数据")
+        self.assertIn("整月汇总", month_rows[0]["period_label"])
+        self.assertIn("2026-12-31", month_rows[0]["period_label"])
+
+        totals_only = ledger_rows([
+            make_expense(9, amount=30.0, period="2026-12-01", record_type=RECORD_TYPE_TOTAL,
+                         item="合计", source="aliyun_bailian", vendor="aliyun_bailian")
+        ])
+        self.assertEqual(len(totals_only), 1)
+        self.assertAlmostEqual(totals_only[0]["amount"], 30.0)
+
 
 # --------------------------------------------------------------------------- #
 # 配置
@@ -1721,7 +2362,7 @@ class TestConnectorPluginization(unittest.TestCase):
                 self.assertNotIn("secret", low)
                 self.assertNotIn("token", low)
         aliyun = CONNECTORS.get("aliyun_bailian").metadata()
-        self.assertEqual(aliyun["default_dimensions"], ["MAAS_TYPE", "BASE_MODEL", "API_KEY_ID"])
+        self.assertEqual(aliyun["default_dimensions"], ["API_KEY_DETAIL"])
         self.assertTrue(aliyun["capabilities"]["emits_total"])
         aws = CONNECTORS.get("aws").metadata()
         self.assertEqual(aws["default_options"]["region"], "us-east-1")

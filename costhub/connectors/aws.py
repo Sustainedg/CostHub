@@ -406,9 +406,6 @@ class AWSConnector(BaseConnector):
     default_options = {"region": DEFAULT_REGION, "timeout": DEFAULT_TIMEOUT}
     default_dimensions = ["SERVICE"]
     credential_fields = ["access_key_id", "access_key_secret", "session_token"]
-    default_access_key_env = "AWS_ACCESS_KEY_ID"
-    default_access_key_secret_env = "AWS_SECRET_ACCESS_KEY"
-    default_session_token_env = "AWS_SESSION_TOKEN"
     capabilities = {
         "granularities": ["DAY", "MONTH"],
         "emits_total": False,

@@ -299,6 +299,7 @@ def records(
     granularity: str = "",
     limit: Optional[int] = None,
     offset: int = 0,
+    exclude_zero: bool = False,
 ) -> List[Expense]:
     """取明细。
 
@@ -311,6 +312,8 @@ def records(
     filters = _base_filters(
         start, end, source, vendor, account, fee_type, category, record_type, granularity
     )
+    if exclude_zero:
+        filters["exclude_zero"] = True
     return fetch_expenses(conn, filters, limit=limit, offset=offset)
 
 
@@ -325,6 +328,7 @@ def count_records(
     category: str = "",
     record_type: str = DEFAULT_RECORD_TYPE,
     granularity: str = "",
+    exclude_zero: bool = False,
 ) -> int:
     """数一数有多少行满足 ``records()`` 的同一组过滤条件。
 
@@ -336,6 +340,8 @@ def count_records(
     filters = _base_filters(
         start, end, source, vendor, account, fee_type, category, record_type, granularity
     )
+    if exclude_zero:
+        filters["exclude_zero"] = True
     where, params = _where(filters)
     row = conn.execute(
         f"SELECT COUNT(*) AS cnt FROM expenses{where}", params
@@ -354,6 +360,7 @@ def export_rows(
     category: str = "",
     record_type: str = DEFAULT_RECORD_TYPE,
     granularity: str = "",
+    exclude_zero: bool = False,
 ) -> List[Dict[str, Any]]:
     """导出成账本行（第四层 Excel / CSV 直接用）。
 
@@ -370,6 +377,7 @@ def export_rows(
         category=category,
         record_type=record_type,
         granularity=granularity,
+        exclude_zero=exclude_zero,
     )
     return [expense_to_ledger_row(e) for e in exps]
 

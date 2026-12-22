@@ -235,6 +235,7 @@ def cmd_collect(args: argparse.Namespace, cfg: Config) -> int:
             )
             _p(
                 f"  入库：新增 {d['inserted']} / 更新 {d['updated']}"
+                f"    清理旧明细 {d.get('cleaned', 0)}"
                 f"    合计 {d['amount_base']:.2f} {d['base_currency']}"
             )
             _p(
@@ -319,6 +320,9 @@ def cmd_records(args: argparse.Namespace, cfg: Config) -> int:
 
     hub = ExpenseHub(db_path=cfg.db_path, config=cfg.data)
     try:
+        record_type = _record_type_arg(args)
+        if getattr(args, "include_total", False):
+            record_type = ""
         items = hub.records(
             start=args.start or "",
             end=args.end or "",
@@ -327,10 +331,11 @@ def cmd_records(args: argparse.Namespace, cfg: Config) -> int:
             account=args.account or "",
             fee_type=args.fee_type or "",
             category=args.category or "",
-            record_type=_record_type_arg(args),
+            record_type=record_type,
             granularity=args.granularity or "",
             limit=args.limit,
             offset=args.offset,
+            exclude_zero=not getattr(args, "include_zero", False),
         )
     finally:
         hub.close()
@@ -449,12 +454,12 @@ def cmd_archives(args: argparse.Namespace, cfg: Config) -> int:
 # export
 # --------------------------------------------------------------------------- #
 def cmd_export(args: argparse.Namespace, cfg: Config) -> int:
-    from .core.models import LEDGER_FIELDS
+    from .core.models import BUSINESS_LEDGER_FIELDS, expense_to_ledger_row, ledger_rows
     from .hub import ExpenseHub
 
     hub = ExpenseHub(db_path=cfg.db_path, config=cfg.data)
     try:
-        rows = hub.export_rows(
+        items = hub.records(
             start=args.start or "",
             end=args.end or "",
             source=args.source or "",
@@ -471,19 +476,24 @@ def cmd_export(args: argparse.Namespace, cfg: Config) -> int:
     fmt = (args.format or "csv").lower()
     out = args.out or f"out/costhub.{fmt}"
     if fmt == "jsonl":
-        body = "\n".join(json.dumps(r, ensure_ascii=False, default=str) for r in rows)
+        body = "\n".join(
+            json.dumps(expense_to_ledger_row(e), ensure_ascii=False, default=str)
+            for e in items
+        )
         _write(out, body + ("\n" if body else ""), csv_mode=False)
     else:
         import csv
         import io
 
         buf = io.StringIO()
-        writer = csv.DictWriter(buf, fieldnames=LEDGER_FIELDS, extrasaction="ignore")
+        writer = csv.DictWriter(
+            buf, fieldnames=BUSINESS_LEDGER_FIELDS, extrasaction="ignore"
+        )
         writer.writeheader()
-        for r in rows:
-            writer.writerow(r)
+        for row in ledger_rows(items):
+            writer.writerow(row)
         _write(out, buf.getvalue(), csv_mode=True)
-    _p(f"已导出 {len(rows)} 条到 {out}")
+    _p(f"已导出 {len(items)} 条到 {out}")
     return 0
 
 
@@ -701,6 +711,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_granularity_filter(sp)
     sp.add_argument("--limit", type=int, default=50)
     sp.add_argument("--offset", type=int, default=0)
+    sp.add_argument("--include-total", action="store_true", help="显示合计行（默认隐藏）")
+    sp.add_argument("--include-zero", action="store_true", help="显示金额为 0 的记录（默认隐藏）")
     sp.add_argument("--json", action="store_true")
 
     # reconcile

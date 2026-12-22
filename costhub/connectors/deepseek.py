@@ -504,7 +504,6 @@ class DeepSeekConnector(BaseConnector):
     supports_dimensions = False
     default_options = {"base_url": BASE_URL, "timeout": DEFAULT_TIMEOUT}
     credential_fields = ["api_key"]
-    default_api_key_env = "DEEPSEEK_API_KEY"
     capabilities = {
         "granularities": ["DAY", "MONTH"],
         "emits_total": False,

@@ -101,10 +101,6 @@ class BaseConnector:
     # 凭证声明
     requires_credentials: bool = True
     credential_fields: List[str] = []
-    default_api_key_env: Optional[str] = None
-    default_access_key_env: Optional[str] = None
-    default_access_key_secret_env: Optional[str] = None
-    default_session_token_env: Optional[str] = None
 
     def __init__(self, account: str, options: Optional[Dict[str, Any]] = None):
         self.account = account
@@ -184,31 +180,20 @@ class BaseConnector:
         required: bool = True,
         default: Optional[str] = None,
     ) -> Optional[str]:
-        """按优先级取一个密钥。
+        """从已解析的凭证字典取值；缺失且 ``required`` 时抛 ``ConnectorError``。
 
-        顺序：明文字段 -> 环境变量（``{NAME}_ENV`` 指定的环境变量，或同名的环境变量）
-        -> ``default``。``names`` 里第一个是主名，其余是别名。
+        凭证必须在账号配置里显式声明，由 ``resolve_credentials`` 解析后注入；
+        这里不再静默回落读进程环境变量。
         """
         creds = self.credentials
         for n in names:
             val = creds.get(n)
             if val:
                 return str(val)
-        for n in names:
-            for env_key in (
-                creds.get(f"{n}_env"),
-                creds.get("api_key_env"),
-                n.upper(),
-            ):
-                if not env_key:
-                    continue
-                val = os.environ.get(str(env_key))
-                if val:
-                    return val
         if required:
             raise ConnectorError(
                 f"[{self.name}] 缺少凭证: {'/'.join(names)}"
-                f"（请在 accounts.json 里配置，或设置同名环境变量）"
+                f"（请在 accounts.json 里显式配置凭证来源）"
             )
         return default
 
@@ -237,7 +222,7 @@ class BaseConnector:
                 "api_key": str(api_key),
                 "source": f"{label} 的 api_key（明文，不推荐）",
             }
-        api_key_env = spec.get("api_key_env") or cls.default_api_key_env
+        api_key_env = spec.get("api_key_env")
         if api_key_env:
             val = _env(str(api_key_env))
             if val:
@@ -258,25 +243,22 @@ class BaseConnector:
         ak_env_spec = spec.get("access_key_id_env")
         sk_env_spec = spec.get("access_key_secret_env")
         ak = spec.get("access_key_id") or _env(
-            str(ak_env_spec) if ak_env_spec else cls.default_access_key_env
+            str(ak_env_spec) if ak_env_spec else None
         )
         sk = spec.get("access_key_secret") or _env(
-            str(sk_env_spec) if sk_env_spec else cls.default_access_key_secret_env
+            str(sk_env_spec) if sk_env_spec else None
         )
         if ak and sk:
             session_token = spec.get("session_token") or spec.get("security_token")
             if not session_token:
-                token_env_name = (
-                    spec.get("session_token_env")
-                    or spec.get("security_token_env")
-                    or cls.default_session_token_env
+                token_env_name = spec.get("session_token_env") or spec.get(
+                    "security_token_env"
                 )
                 session_token = _env(str(token_env_name) if token_env_name else None)
             source = (
                 "access_key_id/access_key_secret"
                 if spec.get("access_key_id") or spec.get("access_key_secret")
-                else f"环境变量 {ak_env_spec or cls.default_access_key_env} / "
-                f"{sk_env_spec or cls.default_access_key_secret_env}"
+                else f"环境变量 {ak_env_spec} / {sk_env_spec}"
             )
             return {
                 "access_key_id": ak,
@@ -289,8 +271,9 @@ class BaseConnector:
             return {"source": "无需凭证（本地文件型数据源）"}
 
         raise CredentialError(
-            f"{label} 的 {cls.name} 连接器没有可用凭证。请配置 api_key_env / token_env，"
-            f"或 access_key_id_env + access_key_secret_env（也支持明文，不推荐）。"
+            f"{label} 的 {cls.name} 连接器没有可用凭证。请在账号配置里显式配置 "
+            f"api_key_env / token_env，或 access_key_id_env + access_key_secret_env"
+            f"（也支持明文，不推荐）。不会静默读取默认环境变量。"
         )
 
     # ------------------------------------------------------------------ #

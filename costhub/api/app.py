@@ -4,7 +4,9 @@
 对外接口按四层组织：
 
     /api/health                健康检查
+    /api/auth/*                管理员初始化 / 登录 / 登出 / 修改密码
     /api/meta                  元数据（连接器、账号、业务出口、字典）
+    /api/settings*             可视化系统设置（账号 / 配置 / 业务出口）
     /api/summary               汇总（第三层口径）
     /api/records               明细
     /api/export                导出 CSV / JSONL
@@ -23,24 +25,28 @@ import csv
 import io
 import json
 import os
+import threading
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..config import Config
 from ..core.errors import CostHubError
 from ..core.models import (
+    BUSINESS_LEDGER_FIELDS,
     CATEGORIES,
     DIMENSIONS,
     FEE_TYPES,
     GRANULARITIES,
-    LEDGER_FIELDS,
     VENDORS,
+    expense_business_fields,
     expense_to_ledger_row,
+    ledger_rows,
 )
 from ..core.redact import redact_text
 
@@ -48,10 +54,164 @@ STATIC_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "static"
 )
 
+# 无需登录即可访问的 API（登录 / 初始化 / 健康检查 / 登出）
+OPEN_API_PATHS = {
+    "/api/health",
+    "/api/auth/status",
+    "/api/auth/setup",
+    "/api/auth/login",
+    "/api/auth/logout",
+}
+
+# 登录失败限流：同一 IP+用户名 5 分钟内失败 5 次则暂时锁定
+LOGIN_WINDOW_SECONDS = 300
+LOGIN_MAX_FAILS = 5
+_LOGIN_FAILS: Dict[str, List[float]] = {}
+_LOGIN_LOCK = threading.Lock()
+
+
+def _prune_login_fails(now: float) -> None:
+    """清理已过窗口的失败记录，避免不同 IP/用户名把字典撑爆。"""
+    stale = [
+        k
+        for k, ts in _LOGIN_FAILS.items()
+        if not ts or now - ts[-1] >= LOGIN_WINDOW_SECONDS
+    ]
+    for key in stale:
+        _LOGIN_FAILS.pop(key, None)
+
+
+def _check_login_allowed(key: str) -> None:
+    now = time.time()
+    with _LOGIN_LOCK:
+        _prune_login_fails(now)
+        fails = [t for t in _LOGIN_FAILS.get(key, []) if now - t < LOGIN_WINDOW_SECONDS]
+        _LOGIN_FAILS[key] = fails
+        if len(fails) >= LOGIN_MAX_FAILS:
+            wait = int(LOGIN_WINDOW_SECONDS - (now - fails[-1])) + 1
+            raise HTTPException(
+                status_code=429,
+                detail=f"登录失败次数过多，请 {wait} 秒后再试",
+            )
+
+
+def _record_login_fail(key: str) -> None:
+    with _LOGIN_LOCK:
+        _LOGIN_FAILS.setdefault(key, []).append(time.time())
+
+
+def _clear_login_fails(key: str) -> None:
+    with _LOGIN_LOCK:
+        _LOGIN_FAILS.pop(key, None)
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "-"
+
+
+def _set_session_cookie(
+    response: Response, token: str, request: Optional[Request] = None
+) -> None:
+    """下发会话 Cookie；``secure`` 按请求协议自适应（HTTPS 才加）。"""
+    from ..hub import auth as auth_mod
+
+    is_https = bool(request and request.url.scheme == "https")
+    response.set_cookie(
+        key=auth_mod.SESSION_COOKIE,
+        value=token,
+        max_age=auth_mod.SESSION_TTL_HOURS * 3600,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/",
+    )
+
+
+def _clear_session_cookie(response: Response) -> None:
+    from ..hub import auth as auth_mod
+
+    response.delete_cookie(key=auth_mod.SESSION_COOKIE, path="/")
+
 
 # --------------------------------------------------------------------------- #
 # 请求体
 # --------------------------------------------------------------------------- #
+class SetupRequest(BaseModel):
+    username: str
+    password: str
+    password_confirm: Optional[str] = None
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class PasswordChangeRequest(BaseModel):
+    old_password: str
+    new_password: str
+    new_password_confirm: Optional[str] = None
+
+
+class SettingsUpdateRequest(BaseModel):
+    config: Optional[Dict[str, Any]] = None
+
+
+class AccountUpsertRequest(BaseModel):
+    """新增 / 更新账号（字段可选，具体校验与中文报错交给 settings_service）。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    name: Optional[str] = None
+    connector: Optional[str] = None
+    description: Optional[str] = None
+    region: Optional[str] = None
+    endpoint: Optional[str] = None
+    credential_mode: Optional[str] = None
+    ak_env: Optional[str] = None
+    sk_env: Optional[str] = None
+    token_env: Optional[str] = None
+    access_key_id: Optional[str] = None
+    access_key_secret: Optional[str] = None
+    security_token: Optional[str] = None
+    profile: Optional[str] = None
+    aliyun_config_file: Optional[str] = None
+    credentials_file: Optional[str] = None
+    profile_name: Optional[str] = None
+    api_key: Optional[str] = None
+    api_key_env: Optional[str] = None
+    token: Optional[str] = None
+    access_key_id_env: Optional[str] = None
+    access_key_secret_env: Optional[str] = None
+    session_token_env: Optional[str] = None
+    options: Optional[Dict[str, Any]] = None
+
+
+class IntegrationUpsertRequest(BaseModel):
+    """新增 / 更新业务出口配置（不同插件用到的字段不同，缺省即不设置）。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    name: Optional[str] = None
+    enabled: Optional[bool] = None
+    path: Optional[str] = None
+    markdown_path: Optional[str] = None
+    sheet: Optional[str] = None
+    url: Optional[str] = None
+    headers: Optional[Dict[str, str]] = None
+    timeout: Optional[int] = None
+    batch_size: Optional[int] = None
+    token: Optional[str] = None
+    token_env: Optional[str] = None
+    api_key: Optional[str] = None
+    api_key_env: Optional[str] = None
+    cost_center: Optional[str] = None
+
+
+class DefaultAccountRequest(BaseModel):
+    name: Optional[str] = None
+
+
 class CollectRequest(BaseModel):
     """采集请求。
 
@@ -63,7 +223,9 @@ class CollectRequest(BaseModel):
     connector_name: Optional[str] = Field(default=None, description="连接器名")
     start: Optional[str] = None
     end: Optional[str] = None
-    granularity: str = "DAY"
+    granularity: Optional[str] = Field(
+        default=None, description="DAY | MONTH；空=使用配置里的默认采集粒度"
+    )
     dimensions: Optional[List[str]] = None
 
 
@@ -104,6 +266,248 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         from ..hub import ExpenseHub
 
         return ExpenseHub(db_path=cfg.db_path, config=cfg.data)
+
+    # ------------------------------------------------------------------ #
+    # 登录态校验（除白名单外的 /api/* 都需要已登录）
+    # ------------------------------------------------------------------ #
+    @app.middleware("http")
+    async def auth_middleware(request: Request, call_next):
+        from ..hub import auth as auth_mod
+
+        path = request.url.path
+        if not path.startswith("/api/") or path in OPEN_API_PATHS or request.method == "OPTIONS":
+            return await call_next(request)
+        token = request.cookies.get(auth_mod.SESSION_COOKIE)
+        user = None
+        if token:
+            hub = get_hub()
+            try:
+                user = auth_mod.get_session_user(hub.conn, token)
+            finally:
+                hub.close()
+        if not user:
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "未登录或登录已过期，请重新登录"},
+            )
+        request.state.user = user
+        return await call_next(request)
+
+    # ------------------------------------------------------------------ #
+    # 首次初始化 / 登录 / 登出 / 修改口令
+    # ------------------------------------------------------------------ #
+    @app.get("/api/auth/status")
+    def auth_status(request: Request):
+        from ..hub import auth as auth_mod
+
+        hub = get_hub()
+        try:
+            setup_required = auth_mod.count_users(hub.conn) == 0
+            user = None
+            if not setup_required:
+                user = auth_mod.get_session_user(
+                    hub.conn, request.cookies.get(auth_mod.SESSION_COOKIE)
+                )
+            return {
+                "setup_required": setup_required,
+                "authenticated": bool(user),
+                "user": auth_mod.public_user(user),
+            }
+        finally:
+            hub.close()
+
+    @app.post("/api/auth/setup")
+    def auth_setup(req: SetupRequest, request: Request, response: Response):
+        from ..hub import auth as auth_mod
+
+        if req.password_confirm is not None and req.password != req.password_confirm:
+            raise HTTPException(status_code=400, detail="两次输入的密码不一致")
+        hub = get_hub()
+        try:
+            if auth_mod.count_users(hub.conn) > 0:
+                raise HTTPException(status_code=403, detail="系统已完成初始化，请直接登录")
+            try:
+                user = auth_mod.create_user(
+                    hub.conn, req.username, req.password, role="admin"
+                )
+            except auth_mod.AuthError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from e
+            token, _ = auth_mod.create_session(
+                hub.conn, user["id"], request.headers.get("user-agent", "")
+            )
+            _set_session_cookie(response, token, request)
+            user = auth_mod.get_user_by_id(hub.conn, user["id"])
+            return {"ok": True, "user": auth_mod.public_user(user)}
+        finally:
+            hub.close()
+
+    @app.post("/api/auth/login")
+    def auth_login(req: LoginRequest, request: Request, response: Response):
+        from ..hub import auth as auth_mod
+
+        hub = get_hub()
+        try:
+            if auth_mod.count_users(hub.conn) == 0:
+                raise HTTPException(status_code=409, detail="系统尚未初始化，请先创建管理员账户")
+            auth_mod.purge_expired_sessions(hub.conn)
+            username = (req.username or "").strip()
+            key = f"{_client_ip(request)}|{username.lower()}"
+            _check_login_allowed(key)
+            row = auth_mod.get_user_by_username(hub.conn, username)
+            ok = bool(row) and auth_mod.verify_password(
+                req.password, row["password_salt"], row["password_hash"]
+            )
+            if not ok:
+                _record_login_fail(key)
+                raise HTTPException(status_code=401, detail="用户名或密码错误")
+            _clear_login_fails(key)
+            token, _ = auth_mod.create_session(
+                hub.conn, row["id"], request.headers.get("user-agent", "")
+            )
+            _set_session_cookie(response, token, request)
+            row = auth_mod.get_user_by_id(hub.conn, row["id"])
+            return {"ok": True, "user": auth_mod.public_user(row)}
+        finally:
+            hub.close()
+
+    @app.post("/api/auth/logout")
+    def auth_logout(request: Request, response: Response):
+        from ..hub import auth as auth_mod
+
+        token = request.cookies.get(auth_mod.SESSION_COOKIE)
+        if token:
+            hub = get_hub()
+            try:
+                auth_mod.delete_session(hub.conn, token)
+            finally:
+                hub.close()
+        _clear_session_cookie(response)
+        return {"ok": True}
+
+    @app.get("/api/auth/me")
+    def auth_me(request: Request):
+        from ..hub import auth as auth_mod
+
+        return {"user": auth_mod.public_user(getattr(request.state, "user", None))}
+
+    @app.post("/api/auth/password")
+    def auth_change_password(req: PasswordChangeRequest, request: Request):
+        from ..hub import auth as auth_mod
+
+        user = getattr(request.state, "user", None)
+        if not user:
+            raise HTTPException(status_code=401, detail="未登录")
+        if (
+            req.new_password_confirm is not None
+            and req.new_password != req.new_password_confirm
+        ):
+            raise HTTPException(status_code=400, detail="两次输入的新密码不一致")
+        hub = get_hub()
+        try:
+            row = auth_mod.get_user_by_id(hub.conn, user["id"])
+            if not row or not auth_mod.verify_password(
+                req.old_password, row["password_salt"], row["password_hash"]
+            ):
+                raise HTTPException(status_code=400, detail="原密码不正确")
+            try:
+                auth_mod.change_password(
+                    hub.conn, user["id"], req.new_password
+                )
+            except auth_mod.AuthError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from e
+            auth_mod.delete_user_sessions(
+                hub.conn,
+                user["id"],
+                keep_token=request.cookies.get(auth_mod.SESSION_COOKIE),
+            )
+            return {"ok": True, "message": "密码已更新，其他设备需要重新登录"}
+        finally:
+            hub.close()
+
+    # ------------------------------------------------------------------ #
+    # 可视化系统设置
+    # ------------------------------------------------------------------ #
+    @app.get("/api/settings")
+    def settings_get():
+        from . import settings_service
+
+        try:
+            return settings_service.get_settings(cfg)
+        except settings_service.SettingsError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.put("/api/settings")
+    def settings_update(req: SettingsUpdateRequest):
+        from . import settings_service
+
+        try:
+            if req.config is not None:
+                return settings_service.update_config(cfg, req.config)
+            return settings_service.get_settings(cfg)
+        except settings_service.SettingsError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.post("/api/settings/accounts")
+    def settings_upsert_account(req: AccountUpsertRequest):
+        from . import settings_service
+
+        try:
+            payload = req.model_dump()
+            settings_service.upsert_account(cfg, payload.pop("name"), payload)
+            return settings_service.get_settings(cfg)
+        except settings_service.SettingsError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.delete("/api/settings/accounts/{name}")
+    def settings_delete_account(name: str):
+        from . import settings_service
+
+        try:
+            settings_service.delete_account(cfg, name)
+            return settings_service.get_settings(cfg)
+        except settings_service.SettingsError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.post("/api/settings/accounts/default")
+    def settings_default_account(req: DefaultAccountRequest):
+        from . import settings_service
+
+        try:
+            settings_service.set_default_account(cfg, str(req.name or ""))
+            return settings_service.get_settings(cfg)
+        except settings_service.SettingsError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.get("/api/settings/accounts/check")
+    def settings_check_accounts():
+        from .. import accounts as accounts_mod
+
+        try:
+            data = accounts_mod.load_accounts_file(cfg.accounts_file)
+            return {"items": accounts_mod.check_credentials(data) if data else []}
+        except accounts_mod.AccountError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.post("/api/settings/integrations")
+    def settings_upsert_integration(req: IntegrationUpsertRequest):
+        from . import settings_service
+
+        try:
+            payload = req.model_dump()
+            return settings_service.upsert_integration(
+                cfg, payload.pop("name"), payload
+            )
+        except settings_service.SettingsError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.delete("/api/settings/integrations/{name}")
+    def settings_delete_integration(name: str):
+        from . import settings_service
+
+        try:
+            return settings_service.delete_integration(cfg, name)
+        except settings_service.SettingsError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
 
     # ------------------------------------------------------------------ #
     # 健康检查
@@ -148,6 +552,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                 "categories": CATEGORIES,
                 "dimensions": DIMENSIONS,
                 "granularities": GRANULARITIES,
+                "default_granularity": (cfg.get("granularity") or "DAY").upper(),
                 "base_currency": cfg.normalization.get("base_currency", "CNY"),
                 "data_start_date": cfg.data_start_date,
                 "date_range": {"min": sm.get("period_min"), "max": sm.get("period_max")},
@@ -231,6 +636,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         granularity: str = Query(""),
         limit: int = Query(100, ge=1, le=5000),
         offset: int = Query(0, ge=0),
+        exclude_zero: bool = Query(True, description="隐藏金额为 0 的记录（默认）"),
     ):
         hub = get_hub()
         try:
@@ -244,6 +650,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                 category=category or "",
                 record_type=record_type or "",
                 granularity=granularity or "",
+                exclude_zero=exclude_zero,
             )
             items = hub.records(**filters, limit=limit, offset=offset)
             # total 必须和 items 用同一组过滤条件，不能拿 summary()["count"] 顶替
@@ -277,7 +684,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     ):
         hub = get_hub()
         try:
-            rows = hub.export_rows(
+            items = hub.records(
                 start=start or "",
                 end=end or "",
                 source=source or "",
@@ -292,7 +699,14 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         fmt = (format or "csv").lower()
         stamp = datetime.now().strftime("%Y%m%d%H%M%S")
         if fmt == "jsonl":
-            body = "\n".join(json.dumps(r, ensure_ascii=False, default=str) for r in rows)
+            body = "\n".join(
+                json.dumps(
+                    expense_to_ledger_row(expense),
+                    ensure_ascii=False,
+                    default=str,
+                )
+                for expense in items
+            )
             return PlainTextResponse(
                 body + ("\n" if body else ""),
                 media_type="application/x-ndjson",
@@ -300,10 +714,12 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             )
         if fmt in ("csv", "text/csv"):
             buf = io.StringIO()
-            writer = csv.DictWriter(buf, fieldnames=LEDGER_FIELDS, extrasaction="ignore")
+            writer = csv.DictWriter(
+                buf, fieldnames=BUSINESS_LEDGER_FIELDS, extrasaction="ignore"
+            )
             writer.writeheader()
-            for r in rows:
-                writer.writerow(r)
+            for row in ledger_rows(items):
+                writer.writerow(row)
             return PlainTextResponse(
                 buf.getvalue(),
                 media_type="text/csv; charset=utf-8",
@@ -344,25 +760,34 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     @app.post("/api/collect")
     def collect(req: CollectRequest):
         from .. import accounts as accounts_mod
-        from ..hub import ExpenseHub
 
+        granularity = (req.granularity or cfg.get("granularity") or "DAY").upper()
+        if granularity not in GRANULARITIES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"granularity 只能是 {' / '.join(GRANULARITIES)}",
+            )
         data = accounts_mod.load_accounts_file(cfg.accounts_file) or {}
         names = req.accounts or accounts_mod.account_names(data)
         if not names:
-            raise HTTPException(status_code=400, detail="账号配置为空")
+            raise HTTPException(
+                status_code=400,
+                detail="尚未配置账号，请先在「系统设置」中添加或编辑 accounts.json",
+            )
 
         results: List[Dict[str, Any]] = []
         total_records = 0
         for name in names:
             results.append(
                 _collect_one(cfg, name, req.connector_name, req.start, req.end,
-                             req.granularity, req.dimensions)
+                             granularity, req.dimensions)
             )
             total_records += int(results[-1].get("records") or 0)
 
         return {
             "results": results,
             "records": total_records,
+            "granularity": granularity,
             "collected_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
 
@@ -475,7 +900,7 @@ def _integration_view(name: str) -> Dict[str, Any]:
 
 def _record_view(expense) -> Dict[str, Any]:
     """明细行视图（给前端用）。"""
-    return {
+    view = {
         "date": expense.period,
         "occurred_at": expense.occurred_at,
         "account": expense.account,
@@ -497,6 +922,8 @@ def _record_view(expense) -> Dict[str, Any]:
         "record_type": expense.record_type,
         "dimensions": expense.dimensions or {},
     }
+    view.update(expense_business_fields(expense))
+    return view
 
 
 def _collect_one(
@@ -579,6 +1006,7 @@ def _collect_one(
         "inserted": d["inserted"],
         "updated": d["updated"],
         "duplicates": d["duplicates"],
+        "cleaned": d.get("cleaned", 0),
         "amount_base": d["amount_base"],
         "base_currency": d["base_currency"],
         "anomalies": d["anomalies"],

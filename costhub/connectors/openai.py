@@ -376,7 +376,6 @@ class OpenAIConnector(BaseConnector):
         "timeout": DEFAULT_TIMEOUT,
     }
     credential_fields = ["api_key", "organization_id"]
-    default_api_key_env = "OPENAI_API_KEY"
     capabilities = {
         "granularities": ["DAY", "MONTH"],
         "emits_total": False,

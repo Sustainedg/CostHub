@@ -310,7 +310,6 @@ class StripeConnector(BaseConnector):
         "timeout": DEFAULT_TIMEOUT,
     }
     credential_fields = ["api_key"]
-    default_api_key_env = "STRIPE_API_KEY"
     capabilities = {
         "granularities": ["DAY", "MONTH"],
         "emits_total": False,

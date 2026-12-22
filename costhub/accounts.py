@@ -94,6 +94,7 @@ LEGACY_CONNECTOR_KEYS = (
     "dimension",
     "max_span_days",
     "max_span_months",
+    "max_drill_calls",
     "include_history",
     "data_start_date",
 )
@@ -154,47 +155,12 @@ def get_account_spec(cfg: Dict[str, Any], name: str) -> Dict[str, Any]:
 
 
 def accounts_template() -> Dict[str, Any]:
-    """accounts.json 模板（不含任何真实密钥）。"""
-    return {
-        "default": "prod",
-        "accounts": {
-            "prod": {
-                "description": "阿里云 RAM 子账号 - 生产（只读账单）",
-                "connector": "aliyun_bailian",
-                "ak_env": "ALIBABA_CLOUD_ACCESS_KEY_ID",
-                "sk_env": "ALIBABA_CLOUD_ACCESS_KEY_SECRET",
-                "region": "cn-beijing",
-            },
-            "ds": {
-                "description": "DeepSeek 开放平台",
-                "connector": "deepseek",
-                "api_key_env": "DEEPSEEK_API_KEY",
-            },
-            "oa": {
-                "description": "OpenAI 组织",
-                "connector": "openai",
-                "api_key_env": "OPENAI_API_KEY",
-                "organization_id": "org-xxxxxxxx",
-            },
-            "aws": {
-                "description": "AWS IAM 用户",
-                "connector": "aws",
-                "access_key_id_env": "AWS_ACCESS_KEY_ID",
-                "access_key_secret_env": "AWS_SECRET_ACCESS_KEY",
-                "region": "us-east-1",
-            },
-            "st": {
-                "description": "Stripe 账号",
-                "connector": "stripe",
-                "api_key_env": "STRIPE_API_KEY",
-            },
-            "saas": {
-                "description": "SaaS 手工账单目录",
-                "connector": "saas",
-                "statements_dir": "statements",
-            },
-        },
-    }
+    """accounts.json 模板：空账号列表，不预置任何演示账号。
+
+    账号由用户手动填写，或在看板「系统设置」里添加。字段格式见
+    ``accounts.example.json``。
+    """
+    return {"default": None, "accounts": {}}
 
 
 def write_template(path: str, overwrite: bool = False) -> str:

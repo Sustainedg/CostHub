@@ -218,6 +218,7 @@ class Config:
             "TOP_NUM": "top_num",
             "GRANULARITY": "granularity",
             "DATA_START_DATE": "data_start_date",
+            "MAX_DRILL_CALLS": "max_drill_calls",
             "BASE_CURRENCY": None,      # 写到 normalization.base_currency
         }
         for env_key, cfg_key in mapping.items():
@@ -226,7 +227,7 @@ class Config:
                 continue
             if cfg_key is None:
                 continue
-            if cfg_key == "top_num":
+            if cfg_key in ("top_num", "max_drill_calls"):
                 try:
                     data[cfg_key] = int(val)
                 except ValueError:
