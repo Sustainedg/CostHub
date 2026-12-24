@@ -25,8 +25,6 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from ..core.errors import HubError
 from ..core.models import (
-    KEY_DETAIL_DIMENSION,
-    LEGACY_DETAIL_DIMENSIONS,
     Expense,
     RawRecord,
     normalize_dimensions,
@@ -35,17 +33,8 @@ from ..core.redact import redact_text
 from ..connectors import create_connector
 from ..normalization.pipeline import Normalizer
 from ..normalization.rules import NormalizationRules
-from .anomaly import detect as detect_anomalies
-from .archive import (
-    KIND_NORMALIZED,
-    KIND_RAW,
-    archive_expenses,
-    archive_raw_records,
-)
-from .classify import classify_all
 from .db import (
     count_expenses,
-    delete_expenses_by_dimension_keys,
     list_anomalies,
     list_archives,
     list_reconciliations,
@@ -53,9 +42,8 @@ from .db import (
     open_db,
     record_anomaly,
     record_reconciliation,
-    upsert_expenses,
 )
-from .dedup import dedup_expenses
+from .pipeline import IngestPipeline, RunContext, make_source_id
 from .query import by_period as query_by_period
 from .query import count_records as query_count_records
 from .query import export_rows as query_export_rows
@@ -63,8 +51,6 @@ from .query import records as query_records
 from .query import summary as query_summary
 from .query import top_items as query_top_items
 from .query import trend as query_trend
-from .reconcile import reconcile as reconcile_expenses
-from .reconcile import summarize as summarize_reconciliation
 
 
 #: 核对 / 异常检测的默认阈值。配置项在 ``config.hub`` 下，缺省时用这里的值；
@@ -182,6 +168,7 @@ class ExpenseHub:
             hub_cfg.get("spike_min_samples", DEFAULT_SPIKE_MIN_SAMPLES)
         )
         self.conn = conn or open_db(db_path)
+        self.pipeline = IngestPipeline(self)
 
     # ------------------------------------------------------------------ #
     def close(self) -> None:
@@ -226,6 +213,7 @@ class ExpenseHub:
         conn_obj = self._make_connector(connector, account, connector_options)
         result.connector = getattr(conn_obj, "name", str(connector))
         result.account = account or getattr(conn_obj, "account", "")
+        source_id = make_source_id(result.connector, result.account)
 
         try:
             raw_records = self._collect_raw(
@@ -233,6 +221,7 @@ class ExpenseHub:
             )
         except Exception as e:  # noqa: BLE001 - 采集失败要先留痕再原样上抛
             # 采集失败也要留痕：先写 error 批次，再把原异常抛给调用方。
+            message = redact_text(str(e))
             log_run(
                 self.conn,
                 connector=result.connector,
@@ -240,9 +229,11 @@ class ExpenseHub:
                 start_date=start,
                 end_date=end,
                 granularity=result.granularity,
-                status="error",
-                message=redact_text(str(e)),
+                status="failed",
+                message=message,
+                error=message,
                 duration_ms=int((time.time() - t0) * 1000),
+                source_id=source_id,
             )
             raise
         raw_records = list(raw_records or [])
@@ -266,110 +257,23 @@ class ExpenseHub:
             if not r.account and result.account:
                 r.account = result.account
 
-        # ---- 2. 第二层：标准化 ---------------------------------------- #
-        expenses = self.normalizer.normalize_many(raw_records, warnings=result.warnings)
-        result.expense_count = len(expenses)
-        result.base_currency = self.rules.base_currency
-
-        # ---- 3. 第三层：去重 ------------------------------------------- #
-        expenses, dropped = dedup_expenses(expenses)
-        result.duplicates = len(dropped)
-
-        if not expenses:
-            log_run(
-                self.conn,
-                connector=result.connector,
-                account=result.account,
-                start_date=start,
-                end_date=end,
-                granularity=result.granularity,
-                status="ok",
-                message="没有采到任何记录",
-                duration_ms=int((time.time() - t0) * 1000),
-            )
-            result.duration_ms = int((time.time() - t0) * 1000)
-            return result
-
-        # ---- 4. 第三层：费用分类 --------------------------------------- #
-        classify_all(
-            expenses, mark=True, vendor_categories=self.vendor_categories
-        )
-        result.classified = len(expenses)
-
-        # ---- 5. 第三层：落库（幂等） ----------------------------------- #
-        write = upsert_expenses(self.conn, expenses)
-        result.inserted = write["inserted"]
-        result.updated = write["updated"]
-        result.skipped = write["skipped"]
-        if KEY_DETAIL_DIMENSION in used_dims:
-            result.cleaned = delete_expenses_by_dimension_keys(
-                self.conn,
-                LEGACY_DETAIL_DIMENSIONS,
-                source=result.connector,
-                account=result.account,
-            )
-
-        # ---- 6. 第三层：核对 ------------------------------------------- #
-        recon = reconcile_expenses(
-            expenses,
-            tolerance=self.reconcile_tolerance,
-            tolerance_ratio=self.reconcile_tolerance_ratio,
-        )
-        self._record_reconciliations(recon)
-        recon_summary = summarize_reconciliation(recon)
-        result.reconciliations = recon_summary["checked"]
-        result.reconcile_ok = recon_summary["ok"]
-        result.reconcile_mismatch = recon_summary["mismatch"]
-        result.reconcile_missing = recon_summary["missing_total"]
-
-        # ---- 7. 第三层：异常检测 --------------------------------------- #
-        anomalies = detect_anomalies(
-            expenses,
-            spike_multiplier=self.spike_multiplier,
-            spike_min_samples=self.spike_min_samples,
-        )
-        self._record_anomalies(anomalies)
-        result.anomalies = len(anomalies)
-
-        # ---- 8. 第三层：账单归档 --------------------------------------- #
-        if archive:
-            archive_dir = self.config.get("archive_dir") or "data/archive"
-            try:
-                archive_raw_records(
-                    self.conn, raw_records, archive_dir,
-                    source=result.connector, account=result.account,
-                    kind=KIND_RAW,
-                )
-                archive_expenses(
-                    self.conn, expenses, archive_dir,
-                    source=result.connector, account=result.account,
-                    kind=KIND_NORMALIZED,
-                )
-                result.archives = 1
-            except OSError as e:
-                result.errors.append(f"归档失败: {e}")
-
-        # ---- 9. 金额合计（只算明细） ------------------------------------ #
-        result.amount_base = sum(
-            float(e.amount_base or 0) for e in expenses if e.record_type == "detail"
-        )
-
-        result.duration_ms = int((time.time() - t0) * 1000)
-        log_run(
-            self.conn,
+        # ---- 2~9. 第二/三层：标准化、去重、分类、落库、核对、异常、归档 ----
+        ctx = RunContext(
             connector=result.connector,
+            source_id=source_id,
             account=result.account,
-            start_date=start,
-            end_date=end,
+            start=start or "",
+            end=end or "",
             granularity=result.granularity,
-            status="ok",
-            message=f"新增 {result.inserted} / 更新 {result.updated}",
-            inserted=result.inserted,
-            updated=result.updated,
-            skipped=result.skipped,
-            duration_ms=result.duration_ms,
+            raw_records=raw_records,
+            warnings=result.warnings,
+            errors=result.errors,
+            result=result,
+            archive=bool(archive),
+            used_dimensions=used_dims,
+            started_monotonic=t0,
         )
-        return result
+        return self.pipeline.run(ctx)
 
     # ------------------------------------------------------------------ #
     def import_records(
@@ -381,7 +285,8 @@ class ExpenseHub:
     ) -> CollectResult:
         """导入一批已经拿到的 RawRecord（离线文件、测试数据等）。
 
-        走的是和 ``collect`` 完全一样的后半段流水线。
+        只负责收集原始记录并构造运行上下文，后半段与 ``collect`` 共用
+        :class:`costhub.hub.pipeline.IngestPipeline`。
         """
         result = CollectResult()
         result.connector = source
@@ -391,63 +296,22 @@ class ExpenseHub:
             if not r.account and account:
                 r.account = account
         result.raw_count = len(raw_records)
-
-        expenses = self.normalizer.normalize_many(raw_records, warnings=result.warnings)
-        result.expense_count = len(expenses)
-        expenses, dropped = dedup_expenses(expenses)
-        result.duplicates = len(dropped)
-        if not expenses:
-            return result
-
-        classify_all(
-            expenses, mark=True, vendor_categories=self.vendor_categories
+        ctx = RunContext(
+            connector=source,
+            source_id=make_source_id(source, account),
+            account=account,
+            start="",
+            end="",
+            granularity="DAY",
+            raw_records=raw_records,
+            warnings=result.warnings,
+            errors=result.errors,
+            result=result,
+            archive=bool(archive),
+            used_dimensions=[],
+            started_monotonic=time.time(),
         )
-        write = upsert_expenses(self.conn, expenses)
-        result.inserted = write["inserted"]
-        result.updated = write["updated"]
-        result.skipped = write["skipped"]
-
-        recon = reconcile_expenses(
-            expenses,
-            tolerance=self.reconcile_tolerance,
-            tolerance_ratio=self.reconcile_tolerance_ratio,
-        )
-        self._record_reconciliations(recon)
-        result.reconciliations = len(recon)
-        s = summarize_reconciliation(recon)
-        result.reconcile_ok = s["ok"]
-        result.reconcile_mismatch = s["mismatch"]
-        result.reconcile_missing = s["missing_total"]
-
-        anomalies = detect_anomalies(
-            expenses,
-            spike_multiplier=self.spike_multiplier,
-            spike_min_samples=self.spike_min_samples,
-        )
-        self._record_anomalies(anomalies)
-        result.anomalies = len(anomalies)
-
-        if archive:
-            archive_dir = self.config.get("archive_dir") or "data/archive"
-            try:
-                # 与 collect 保持同一套归档口径：原始记录 + 标准化记录都归档
-                archive_raw_records(
-                    self.conn, raw_records, archive_dir,
-                    source=source, account=account, kind=KIND_RAW,
-                )
-                archive_expenses(
-                    self.conn, expenses, archive_dir,
-                    source=source, account=account, kind=KIND_NORMALIZED,
-                )
-                result.archives = 1
-            except OSError as e:
-                result.errors.append(f"归档失败: {e}")
-
-        result.amount_base = sum(
-            float(e.amount_base or 0) for e in expenses if e.record_type == "detail"
-        )
-        result.base_currency = self.rules.base_currency
-        return result
+        return self.pipeline.run(ctx)
 
     # ------------------------------------------------------------------ #
     # 查询

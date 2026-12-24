@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import calendar
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..core.errors import ConnectorError, CredentialError
+from ..core.redact import redact_text
+from ..core.timewindow import split_date_span
 from ..core.models import (
     KEY_DETAIL_DIMENSION,
     RECORD_TYPE_DETAIL,
@@ -141,7 +143,7 @@ def _from_provider(provider: Any, kind: str) -> Dict[str, Any]:
     try:
         cred = provider.get_credentials()
     except Exception as e:  # CredentialException 等
-        raise CredentialError(f"{kind} 凭证解析失败: {e}") from e
+        raise CredentialError(f"{kind} 凭证解析失败: {redact_text(e)}") from e
     ak = cred.get_access_key_id()
     sk = cred.get_access_key_secret()
     if not ak or not sk:
@@ -202,34 +204,14 @@ def _fmt(d: date) -> str:
 
 def split_span(start: str, end: str, granularity: str, max_days: int = 31,
                max_months: int = 12) -> List[Tuple[str, str]]:
-    """按接口跨度限制切分区间。
-
-    日粒度单次 <= max_days 天；月粒度单次 <= max_months 个月。
-    """
-    s, e = _parse_date(start), _parse_date(end)
-    if e < s:
-        raise ValueError(f"end({end}) 早于 start({start})")
-    chunks: List[Tuple[str, str]] = []
-    if granularity.upper() == "MONTH":
-        cur = s.replace(day=1)
-        while cur <= e:
-            # 每一段最多覆盖 max_months 个月（用「月序号」算，跨年安全）
-            idx = cur.year * 12 + (cur.month - 1) + (max_months - 1)
-            y, m = idx // 12, idx % 12 + 1
-            chunk_end = date(y, m, calendar.monthrange(y, m)[1])
-            if chunk_end > e:
-                chunk_end = e
-            chunks.append((_fmt(cur), _fmt(chunk_end)))
-            nxt = y * 12 + (m - 1) + 1
-            cur = date(nxt // 12, nxt % 12 + 1, 1)
-        return chunks
-
-    cur = s
-    while cur <= e:
-        chunk_end = min(cur + timedelta(days=max_days - 1), e)
-        chunks.append((_fmt(cur), _fmt(chunk_end)))
-        cur = chunk_end + timedelta(days=1)
-    return chunks
+    """按接口跨度限制切分区间（转发到共享 :func:`core.timewindow.split_date_span`）。"""
+    return split_date_span(
+        start,
+        end,
+        granularity,
+        max_days=max_days,
+        max_months=max_months,
+    )
 
 
 def _group_by_period(data: Dict[str, Any]) -> Dict[str, Dict[str, Dict[str, Any]]]:
@@ -620,7 +602,9 @@ class AliyunBailianConnector(BaseConnector):
                     CLIProfileCredentialsProvider,
                 )
             except Exception as e:
-                raise CredentialError(f"导入 aliyun CLI 凭证模块失败: {e}") from e
+                raise CredentialError(
+                    f"导入 aliyun CLI 凭证模块失败: {redact_text(e)}"
+                ) from e
             provider = CLIProfileCredentialsProvider(
                 profile_name=profile,
                 profile_file=spec.get("aliyun_config_file"),
@@ -634,7 +618,9 @@ class AliyunBailianConnector(BaseConnector):
                     ProfileCredentialsProvider,
                 )
             except Exception as e:
-                raise CredentialError(f"导入 SDK 凭证模块失败: {e}") from e
+                raise CredentialError(
+                    f"导入 SDK 凭证模块失败: {redact_text(e)}"
+                ) from e
             provider = ProfileCredentialsProvider(
                 profile_file=ini_file,
                 profile_name=spec.get("profile_name") or profile,
@@ -725,7 +711,8 @@ class AliyunBailianConnector(BaseConnector):
                     )
                 except Exception as e:  # noqa: BLE001
                     raise ConnectorError(
-                        f"百炼账单拉取失败 [{cs}~{ce} {granularity} {dim}]: {e}"
+                        f"百炼账单拉取失败 [{cs}~{ce} {granularity} {dim}]: "
+                        f"{redact_text(e)}"
                     ) from e
                 records.extend(
                     self.to_raw_records(data, dim, granularity, warnings=self._warnings)
@@ -788,7 +775,7 @@ class AliyunBailianConnector(BaseConnector):
             except Exception as e:  # noqa: BLE001
                 raise ConnectorError(
                     f"百炼账单下钻失败 [{chunk_start}~{chunk_end} {granularity} "
-                    f"{group_by}]: {e}"
+                    f"{group_by}]: {redact_text(e)}"
                 ) from e
 
         # ---- 1. 顶层：按 API Key 分组，同时拿到周期合计 ---- #
@@ -942,7 +929,9 @@ class AliyunBailianConnector(BaseConnector):
                 dimensions=self.opt("filters"),
             )
         except Exception as e:  # noqa: BLE001
-            raise ConnectorError(f"百炼账单总览拉取失败 [{month}]: {e}") from e
+            raise ConnectorError(
+                f"百炼账单总览拉取失败 [{month}]: {redact_text(e)}"
+            ) from e
 
         out: List[RawRecord] = []
         month_date = f"{month}-01"

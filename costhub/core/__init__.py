@@ -47,6 +47,7 @@ from .models import (
 )
 from .redact import redact_text, redact_url
 from .registry import Registry
+from .timewindow import split_date_span
 
 __all__ = [
     "redact_url",
@@ -87,4 +88,5 @@ __all__ = [
     "expense_business_fields",
     "ledger_rows",
     "Registry",
+    "split_date_span",
 ]

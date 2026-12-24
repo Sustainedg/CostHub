@@ -3629,12 +3629,16 @@ class TestPhase0Fixes(unittest.TestCase):
                     archive=False,
                 )
             rows = hub.conn.execute(
-                "SELECT status, message FROM collect_runs WHERE status='error'"
+                "SELECT status, message, error, source_id FROM collect_runs"
+                " WHERE status='failed'"
             ).fetchall()
         finally:
             hub.close()
         self.assertEqual(len(rows), 1)
         message = rows[0]["message"]
+        self.assertEqual(rows[0]["status"], "failed")
+        self.assertEqual(rows[0]["source_id"], "aliyun_bailian:prod")
+        self.assertNotIn(secret, rows[0]["error"])
         # 查询串被整段丢弃（redact_url），密钥不得出现在日志里
         self.assertNotIn(secret, message)
         self.assertNotIn("api_key=", message)

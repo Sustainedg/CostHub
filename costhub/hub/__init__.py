@@ -25,6 +25,7 @@ from .db import (
     count_expenses,
     distinct_values,
     fetch_expenses,
+    finish_run,
     init_db,
     last_collect_at,
     list_anomalies,
@@ -37,9 +38,17 @@ from .db import (
     record_anomaly,
     record_archive,
     record_reconciliation,
+    update_run,
     upsert_expenses,
 )
 from .dedup import dedup_expenses, existing_keys, split_new_and_existing
+from .migrations import (
+    COLUMN_UPGRADES,
+    MIGRATIONS,
+    apply_migrations,
+    current_version,
+)
+from .pipeline import IngestPipeline, RunContext
 from .query import (
     DEFAULT_RECORD_TYPE,
     by_period,
@@ -82,6 +91,14 @@ __all__ = [
     # 存储与查询
     "open_db",
     "init_db",
+    "apply_migrations",
+    "current_version",
+    "MIGRATIONS",
+    "COLUMN_UPGRADES",
+    "RunContext",
+    "IngestPipeline",
+    "update_run",
+    "finish_run",
     "upsert_expenses",
     "fetch_expenses",
     "count_expenses",

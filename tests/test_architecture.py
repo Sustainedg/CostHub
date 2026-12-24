@@ -18,8 +18,9 @@ ALLOWED = {
     "normalization": {"core"},
     "hub": {"core"},
     "integrations": {"core"},
-    "api": ENTRY_DEPS,
-    "cli": ENTRY_DEPS,
+    "api": ENTRY_DEPS | {"jobs"},
+    "cli": ENTRY_DEPS | {"jobs"},
+    "jobs": ENTRY_DEPS,
 }
 EXTRA = {
     "hub/service.py": {"connectors", "normalization"},

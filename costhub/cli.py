@@ -162,9 +162,13 @@ def _resolve_account_spec(cfg: Config, account: str) -> Dict[str, Any]:
 
 def cmd_collect(args: argparse.Namespace, cfg: Config) -> int:
     from . import accounts as accounts_mod
-    from .hub import ExpenseHub
+    from .jobs import build_collect_targets, run_collect_targets
 
-    data = accounts_mod.load_accounts_file(cfg.accounts_file) or {}
+    try:
+        data = accounts_mod.load_accounts_file(cfg.accounts_file) or {}
+    except Exception as e:  # noqa: BLE001
+        _err(redact_text(str(e)))
+        return 1
     names = accounts_mod.account_names(data)
     if not names:
         _err(f"账号配置文件 {cfg.accounts_file} 里没有账号。先跑: python -m costhub init")
@@ -187,68 +191,53 @@ def cmd_collect(args: argparse.Namespace, cfg: Config) -> int:
     granularity = (args.granularity or cfg.granularity).upper()
     dimensions = list(args.dimensions) if args.dimensions else None
 
-    hub = ExpenseHub(db_path=cfg.db_path, config=cfg.data)
+    build_errors: List[Dict[str, Any]] = []
+    built = build_collect_targets(
+        cfg,
+        accounts=targets,
+        connector_override=args.connector,
+        start=start,
+        end=end,
+        granularity=granularity,
+        dimensions=dimensions,
+        strict=False,
+        errors=build_errors,
+    )
     failed = 0
-    try:
-        for account in targets:
-            try:
-                spec = accounts_mod.get_account_spec(data, account)
-            except Exception as e:  # noqa: BLE001
-                _err(str(e))
-                failed += 1
-                continue
+    for err in build_errors:
+        _err(redact_text(str(err.get("message") or "")))
+        failed += 1
+    for t in built:
+        _p(
+            f"→ 采集 {t.connector} / {t.account}  {start or '(不限)'} ~ {end or '(不限)'}  [{t.granularity}]"
+        )
 
-            connector = args.connector or spec.get("connector")
-            if not connector:
-                _err(f"账号 '{account}' 没有指定 connector（accounts.json 里加 connector 字段）")
-                failed += 1
-                continue
-
-            try:
-                options = accounts_mod.connector_options(spec, account, config=cfg.data)
-            except Exception as e:  # noqa: BLE001
-                _err(f"账号 '{account}' 凭证解析失败: {redact_text(str(e))}")
-                failed += 1
-                continue
-
-            _p(f"→ 采集 {connector} / {account}  {start or '(不限)'} ~ {end or '(不限)'}  [{granularity}]")
-            try:
-                result = hub.collect(
-                    connector=connector,
-                    account=account,
-                    start=start,
-                    end=end,
-                    granularity=granularity,
-                    dimensions=dimensions,
-                    connector_options=options,
-                    archive=bool(cfg.hub.get("archive", True)),
-                )
-            except Exception as e:  # noqa: BLE001
-                _err(f"  采集失败: {redact_text(str(e))}")
-                failed += 1
-                continue
-
-            d = result.to_dict()
-            _p(
-                f"  原始 {d['raw_count']} 条 → 标准化 {d['expense_count']} 条"
-                f"（去重 {d['duplicates']}）"
-            )
-            _p(
-                f"  入库：新增 {d['inserted']} / 更新 {d['updated']}"
-                f"    清理旧明细 {d.get('cleaned', 0)}"
-                f"    合计 {d['amount_base']:.2f} {d['base_currency']}"
-            )
-            _p(
-                f"  核对：一致 {d['reconcile_ok']} / 不一致 {d['reconcile_mismatch']}"
-                f" / 缺合计 {d['reconcile_missing']}    异常 {d['anomalies']} 条"
-            )
-            for msg in d.get("warnings") or []:
-                _err(f"  ! 警告: {redact_text(str(msg))}")
-            if d["errors"]:
-                for msg in d["errors"]:
-                    _err(f"  ! {redact_text(str(msg))}")
-    finally:
-        hub.close()
+    results = run_collect_targets(
+        cfg, built, archive=bool(cfg.hub.get("archive", True))
+    )
+    for item in results:
+        if item.get("status") == "failed":
+            _err(f"  采集失败: {redact_text(str(item.get('message') or ''))}")
+            failed += 1
+            continue
+        d = item
+        _p(
+            f"  原始 {d.get('raw_count', 0)} 条 → 标准化 {d.get('expense_count', 0)} 条"
+            f"（去重 {d.get('duplicates', 0)}）"
+        )
+        _p(
+            f"  入库：新增 {d.get('inserted', 0)} / 更新 {d.get('updated', 0)}"
+            f"    清理旧明细 {d.get('cleaned', 0)}"
+            f"    合计 {float(d.get('amount_base') or 0):.2f} {d.get('base_currency', 'CNY')}"
+        )
+        _p(
+            f"  核对：一致 {d.get('reconcile_ok', 0)} / 不一致 {d.get('reconcile_mismatch', 0)}"
+            f" / 缺合计 {d.get('reconcile_missing', 0)}    异常 {d.get('anomalies', 0)} 条"
+        )
+        for msg in d.get("warnings") or []:
+            _err(f"  ! 警告: {redact_text(str(msg))}")
+        for msg in d.get("errors") or []:
+            _err(f"  ! {redact_text(str(msg))}")
 
     return 1 if failed else 0
 

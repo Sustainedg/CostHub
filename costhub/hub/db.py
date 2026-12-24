@@ -20,153 +20,14 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from ..core.errors import HubError
 from ..core.models import Expense, compute_dedup_key
+from ..core.redact import redact_text
+from .migrations import SCHEMA, apply_migrations
 
 #: 老 ``cost_records`` 表里的来源名归一（老版本把百炼连接器名写成 modelstudio）。
 #: 只用于 ``migrate`` 命令把老表搬进 ``expenses``。
 LEGACY_SOURCE_ALIASES: Dict[str, str] = {
     "modelstudio": "aliyun_bailian",
 }
-
-# --------------------------------------------------------------------------- #
-# 表结构
-# --------------------------------------------------------------------------- #
-SCHEMA = """
--- 费用主表（第三层的核心表）
-CREATE TABLE IF NOT EXISTS expenses (
-    id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    transaction_id TEXT    NOT NULL,
-    source         TEXT    NOT NULL,
-    vendor         TEXT    NOT NULL,
-    account        TEXT    NOT NULL DEFAULT '',
-    occurred_at    TEXT    NOT NULL,
-    period         TEXT    NOT NULL,
-    granularity    TEXT    NOT NULL DEFAULT 'DAY',
-    record_type    TEXT    NOT NULL DEFAULT 'detail',
-    amount         REAL    NOT NULL DEFAULT 0,
-    currency       TEXT    NOT NULL DEFAULT 'CNY',
-    amount_base    REAL    NOT NULL DEFAULT 0,
-    base_currency  TEXT    NOT NULL DEFAULT 'CNY',
-    exchange_rate  REAL    NOT NULL DEFAULT 1,
-    tax_amount     REAL,
-    pretax_amount  REAL,
-    fee_type       TEXT    NOT NULL DEFAULT 'unknown',
-    category       TEXT    NOT NULL DEFAULT 'other',
-    item           TEXT    NOT NULL DEFAULT '',
-    quantity       REAL,
-    unit           TEXT,
-    dimensions     TEXT    NOT NULL DEFAULT '{}',
-    dedup_key      TEXT    NOT NULL UNIQUE,
-    flags          TEXT    NOT NULL DEFAULT '[]',
-    raw            TEXT    NOT NULL DEFAULT '{}',
-    ingested_at    TEXT    NOT NULL DEFAULT '',
-    updated_at     TEXT    NOT NULL DEFAULT ''
-);
-
-CREATE INDEX IF NOT EXISTS idx_expenses_period   ON expenses(period);
-CREATE INDEX IF NOT EXISTS idx_expenses_vendor   ON expenses(vendor);
-CREATE INDEX IF NOT EXISTS idx_expenses_account  ON expenses(account);
-CREATE INDEX IF NOT EXISTS idx_expenses_source   ON expenses(source);
-CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses(category);
-CREATE INDEX IF NOT EXISTS idx_expenses_rtype    ON expenses(record_type);
-CREATE INDEX IF NOT EXISTS idx_expenses_txn      ON expenses(transaction_id);
-
--- 采集批次日志
-CREATE TABLE IF NOT EXISTS collect_runs (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    connector    TEXT NOT NULL,
-    account      TEXT NOT NULL DEFAULT '',
-    start_date   TEXT NOT NULL DEFAULT '',
-    end_date     TEXT NOT NULL DEFAULT '',
-    granularity  TEXT NOT NULL DEFAULT 'DAY',
-    status       TEXT NOT NULL DEFAULT 'ok',
-    message      TEXT NOT NULL DEFAULT '',
-    inserted     INTEGER NOT NULL DEFAULT 0,
-    updated      INTEGER NOT NULL DEFAULT 0,
-    skipped      INTEGER NOT NULL DEFAULT 0,
-    duration_ms  INTEGER NOT NULL DEFAULT 0,
-    started_at   TEXT NOT NULL DEFAULT '',
-    finished_at  TEXT NOT NULL DEFAULT ''
-);
-
--- 账单归档（原始账单留档）
-CREATE TABLE IF NOT EXISTS bill_archives (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    source        TEXT NOT NULL,
-    account       TEXT NOT NULL DEFAULT '',
-    period        TEXT NOT NULL DEFAULT '',
-    granularity   TEXT NOT NULL DEFAULT '',
-    kind          TEXT NOT NULL DEFAULT 'raw',
-    file_path     TEXT NOT NULL,
-    sha256        TEXT NOT NULL DEFAULT '',
-    record_count  INTEGER NOT NULL DEFAULT 0,
-    amount_base   REAL,
-    currency      TEXT NOT NULL DEFAULT '',
-    created_at    TEXT NOT NULL DEFAULT ''
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_archive_key
-    ON bill_archives(source, account, period, granularity, kind);
-
--- 异常检测结果
-CREATE TABLE IF NOT EXISTS anomalies (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    expense_id   INTEGER,
-    dedup_key    TEXT NOT NULL DEFAULT '',
-    source       TEXT NOT NULL DEFAULT '',
-    account      TEXT NOT NULL DEFAULT '',
-    period       TEXT NOT NULL DEFAULT '',
-    kind         TEXT NOT NULL,
-    severity     TEXT NOT NULL DEFAULT 'info',
-    message      TEXT NOT NULL DEFAULT '',
-    payload      TEXT NOT NULL DEFAULT '{}',
-    detected_at  TEXT NOT NULL DEFAULT ''
-);
-
-CREATE INDEX IF NOT EXISTS idx_anomaly_kind ON anomalies(kind);
-
--- 核对（对账）结果
-CREATE TABLE IF NOT EXISTS reconciliations (
-    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
-    source             TEXT NOT NULL,
-    account            TEXT NOT NULL DEFAULT '',
-    period             TEXT NOT NULL,
-    granularity        TEXT NOT NULL DEFAULT 'DAY',
-    total_amount_base  REAL NOT NULL DEFAULT 0,
-    detail_amount_base REAL NOT NULL DEFAULT 0,
-    diff               REAL NOT NULL DEFAULT 0,
-    diff_ratio         REAL,
-    status             TEXT NOT NULL DEFAULT 'ok',
-    message            TEXT NOT NULL DEFAULT '',
-    checked_at         TEXT NOT NULL DEFAULT ''
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_reconcile_key
-    ON reconciliations(source, account, period, granularity);
-
--- 管理员账户（首次部署需初始化创建）与会话
-CREATE TABLE IF NOT EXISTS users (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    username    TEXT NOT NULL UNIQUE,
-    password_hash TEXT NOT NULL,
-    password_salt TEXT NOT NULL,
-    role        TEXT NOT NULL DEFAULT 'admin',
-    created_at  TEXT,
-    updated_at  TEXT,
-    last_login_at TEXT
-);
-
-CREATE TABLE IF NOT EXISTS auth_sessions (
-    token_hash  TEXT PRIMARY KEY,
-    user_id     INTEGER NOT NULL,
-    created_at  TEXT,
-    expires_at  TEXT,
-    user_agent  TEXT,
-    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_sessions_user ON auth_sessions(user_id);
-CREATE INDEX IF NOT EXISTS idx_sessions_exp  ON auth_sessions(expires_at);
-"""
 
 EXPENSE_COLUMNS = [
     "transaction_id", "source", "vendor", "account", "occurred_at", "period",
@@ -197,69 +58,15 @@ def connect(db_path: str) -> sqlite3.Connection:
     return conn
 
 
-#: 既有表的新增列迁移清单：``{表名: {列名: ALTER 语句}}``。
-#: SCHEMA 里的索引会引用这些列，所以必须**先补列再执行 SCHEMA**，
-#: 否则旧库会报 ``no such column``。只增列、不改既有列，重复执行安全。
-COLUMN_UPGRADES: Dict[str, Dict[str, str]] = {
-    "bill_archives": {
-        "granularity": (
-            "ALTER TABLE bill_archives ADD COLUMN"
-            " granularity TEXT NOT NULL DEFAULT ''"
-        ),
-    },
-}
-
-
 def init_db(conn: sqlite3.Connection) -> sqlite3.Connection:
     """建表（幂等，可重复调用）。
 
-    顺序固定为「补旧库缺列 → 建表与索引 → 校正索引定义」：表结构用
-    ``CREATE TABLE IF NOT EXISTS`` 声明，打开已有库时不会改动数据。
+    表结构与旧库升级统一委托给 :mod:`costhub.hub.migrations`：
+    补旧库缺列 → 建表与索引 → 校正索引定义。
     """
-    _apply_column_upgrades(conn)
-    conn.executescript(SCHEMA)
-    _ensure_archive_index(conn)
+    apply_migrations(conn)
     conn.commit()
     return conn
-
-
-def _apply_column_upgrades(conn: sqlite3.Connection) -> None:
-    """给已有库补齐新增列。
-
-    表名、列名与 DDL 全部来自模块常量 :data:`COLUMN_UPGRADES`，不接受外部输入；
-    表还不存在时跳过（由之后的 ``SCHEMA`` 直接建出完整结构）。
-    """
-    for table, columns in COLUMN_UPGRADES.items():
-        exists = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
-        ).fetchone()
-        if exists is None:
-            continue
-        existing = {
-            str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")
-        }
-        for name, ddl in columns.items():
-            if name not in existing:
-                conn.execute(ddl)
-
-
-def _ensure_archive_index(conn: sqlite3.Connection) -> None:
-    """保证归档唯一索引包含 ``granularity``。
-
-    旧库上 ``CREATE UNIQUE INDEX IF NOT EXISTS`` 不会替换已有索引，
-    这里检查索引定义，缺 ``granularity`` 时重建（旧行该列统一为空字符串，
-    原索引已保证唯一，重建不会冲突）。
-    """
-    row = conn.execute(
-        "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_archive_key'"
-    ).fetchone()
-    if row is not None and "granularity" in str(row[0] or ""):
-        return
-    conn.execute("DROP INDEX IF EXISTS idx_archive_key")
-    conn.execute(
-        "CREATE UNIQUE INDEX idx_archive_key"
-        " ON bill_archives(source, account, period, granularity, kind)"
-    )
 
 
 def open_db(db_path: str) -> sqlite3.Connection:
@@ -376,15 +183,27 @@ def log_run(
     skipped: int = 0,
     duration_ms: int = 0,
     started_at: str = "",
+    source_id: str = "",
+    feed: str = "",
+    warnings_count: int = 0,
+    error: str = "",
 ) -> int:
-    """写一条采集批次日志，返回 run id。"""
+    """写一条采集批次日志，返回 run id。
+
+    ``status`` 统一为 ``running | ok | partial | failed``；消息与错误文本
+    写入前统一脱敏，避免凭证出现在采集日志里。
+    """
     cur = conn.execute(
-        "INSERT INTO collect_runs (connector, account, start_date, end_date, granularity,"
-        " status, message, inserted, updated, skipped, duration_ms, started_at, finished_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO collect_runs (connector, source_id, feed, account,"
+        " start_date, end_date, granularity, status, message, error,"
+        " warnings_count, inserted, updated, skipped, duration_ms,"
+        " started_at, finished_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
-            connector, account, start_date, end_date, granularity, status, message,
-            inserted, updated, skipped, duration_ms,
+            connector, source_id, feed, account,
+            start_date, end_date, granularity, status,
+            redact_text(message), redact_text(error), int(warnings_count),
+            int(inserted), int(updated), int(skipped), int(duration_ms),
             started_at or now(), now(),
         ),
     )
@@ -392,8 +211,79 @@ def log_run(
     return int(cur.lastrowid)
 
 
+def update_run(
+    conn: sqlite3.Connection,
+    run_id: int,
+    status: Optional[str] = None,
+    message: Optional[str] = None,
+    error: Optional[str] = None,
+    inserted: Optional[int] = None,
+    updated: Optional[int] = None,
+    skipped: Optional[int] = None,
+    duration_ms: Optional[int] = None,
+    warnings_count: Optional[int] = None,
+    source_id: Optional[str] = None,
+    feed: Optional[str] = None,
+) -> None:
+    """更新一条采集批次日志（只更新显式传入的字段）。"""
+    sets: List[str] = []
+    args: List[Any] = []
+    for column, value, transform in (
+        ("status", status, None),
+        ("message", message, redact_text),
+        ("error", error, redact_text),
+        ("inserted", inserted, int),
+        ("updated", updated, int),
+        ("skipped", skipped, int),
+        ("duration_ms", duration_ms, int),
+        ("warnings_count", warnings_count, int),
+        ("source_id", source_id, None),
+        ("feed", feed, None),
+    ):
+        if value is None:
+            continue
+        sets.append(f"{column}=?")
+        args.append(transform(value) if transform else value)
+    if not sets:
+        return
+    sets.append("finished_at=?")
+    args.append(now())
+    args.append(int(run_id))
+    conn.execute(
+        f"UPDATE collect_runs SET {', '.join(sets)} WHERE id=?", args
+    )
+    conn.commit()
+
+
+def finish_run(
+    conn: sqlite3.Connection,
+    run_id: int,
+    status: str,
+    message: str = "",
+    error: str = "",
+    inserted: int = 0,
+    updated: int = 0,
+    skipped: int = 0,
+    duration_ms: int = 0,
+    warnings_count: int = 0,
+) -> None:
+    """结束一次采集批次：写入最终状态、计数与耗时。"""
+    update_run(
+        conn,
+        run_id,
+        status=status,
+        message=message,
+        error=error,
+        inserted=inserted,
+        updated=updated,
+        skipped=skipped,
+        duration_ms=duration_ms,
+        warnings_count=warnings_count,
+    )
+
+
 def last_collect_at(conn: sqlite3.Connection, connector: str = "", account: str = "") -> Optional[str]:
-    sql = "SELECT finished_at FROM collect_runs WHERE status='ok'"
+    sql = "SELECT finished_at FROM collect_runs WHERE status IN ('ok','partial')"
     args: List[Any] = []
     if connector:
         sql += " AND connector=?"
@@ -741,6 +631,8 @@ __all__ = [
     "open_db",
     "upsert_expenses",
     "log_run",
+    "update_run",
+    "finish_run",
     "last_collect_at",
     "count_expenses",
     "distinct_values",

@@ -296,6 +296,8 @@ class BaseConnector:
             "dimensions": [dict(d) for d in (cls.dimension_catalog or [])],
             "default_options": safe_options,
             "capabilities": dict(cls.capabilities or {}),
+            "vendor_aliases": dict(cls.vendor_aliases or {}),
+            "default_category": str(cls.default_category or ""),
             "credential_fields": list(cls.credential_fields or []),
             "requires_credentials": bool(cls.requires_credentials),
         }

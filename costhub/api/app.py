@@ -30,10 +30,29 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+try:  # fastapi 在仅跑 CLI / 单元测试的环境里可以是可选依赖
+    from fastapi import FastAPI, HTTPException, Query, Request, Response
+    from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+    from fastapi.staticfiles import StaticFiles
+    from pydantic import BaseModel, ConfigDict, Field
+
+    FASTAPI_AVAILABLE = True
+except ImportError:  # pragma: no cover - 无 fastapi 时仍允许导入 _collect_one 等纯逻辑
+    FASTAPI_AVAILABLE = False
+
+    class BaseModel:  # type: ignore[no-redef]
+        def __init__(self, **kwargs: Any) -> None:
+            for key, value in kwargs.items():
+                setattr(self, key, value)
+
+    class ConfigDict(dict):  # type: ignore[no-redef]
+        pass
+
+    def Field(default: Any = None, *args: Any, **kwargs: Any) -> Any:  # type: ignore[no-redef]
+        return default
+
+    FastAPI = HTTPException = Query = Request = Response = None  # type: ignore[assignment]
+    FileResponse = JSONResponse = PlainTextResponse = StaticFiles = None  # type: ignore[assignment]
 
 from ..config import Config
 from ..core.errors import CostHubError
@@ -254,6 +273,10 @@ class PushRequest(BaseModel):
 # 应用
 # --------------------------------------------------------------------------- #
 def create_app(config: Optional[Config] = None) -> FastAPI:
+    if not FASTAPI_AVAILABLE:
+        raise RuntimeError(
+            "需要安装 fastapi 才能启动 HTTP 服务：pip install fastapi"
+        )
     cfg = config or Config.load()
 
     app = FastAPI(
@@ -760,6 +783,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     @app.post("/api/collect")
     def collect(req: CollectRequest):
         from .. import accounts as accounts_mod
+        from .. import jobs
 
         granularity = (req.granularity or cfg.get("granularity") or "DAY").upper()
         if granularity not in GRANULARITIES:
@@ -775,15 +799,24 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                 detail="尚未配置账号，请先在「系统设置」中添加或编辑 accounts.json",
             )
 
-        results: List[Dict[str, Any]] = []
-        total_records = 0
-        for name in names:
-            results.append(
-                _collect_one(cfg, name, req.connector_name, req.start, req.end,
-                             granularity, req.dimensions)
-            )
-            total_records += int(results[-1].get("records") or 0)
-
+        build_errors: List[Dict[str, Any]] = []
+        targets = jobs.build_collect_targets(
+            cfg,
+            accounts=req.accounts or None,
+            connector_override=req.connector_name,
+            start=req.start or "",
+            end=req.end or "",
+            granularity=granularity,
+            dimensions=req.dimensions,
+            strict=False,
+            errors=build_errors,
+        )
+        results = build_errors + jobs.run_collect_targets(
+            cfg,
+            targets,
+            archive=bool(cfg.hub.get("archive", True)),
+        )
+        total_records = sum(int(r.get("records") or 0) for r in results)
         return {
             "results": results,
             "records": total_records,
@@ -935,86 +968,37 @@ def _collect_one(
     granularity: str,
     dimensions: Optional[List[str]],
 ) -> Dict[str, Any]:
-    """采集一个账号。失败不抛异常，返回带 status 的结果。"""
-    from .. import accounts as accounts_mod
-    from ..hub import ExpenseHub
+    """采集一个账号（委托给入口层 jobs）。失败不抛异常，返回失败结果字典。"""
+    from .. import jobs
 
-    try:
-        data = accounts_mod.load_accounts_file(cfg.accounts_file) or {}
-        spec = accounts_mod.get_account_spec(data, account)
-    except Exception as e:  # noqa: BLE001
+    build_errors: List[Dict[str, Any]] = []
+    targets = jobs.build_collect_targets(
+        cfg,
+        accounts=[account],
+        connector_override=connector_name,
+        start=start or "",
+        end=end or "",
+        granularity=(granularity or "DAY").upper(),
+        dimensions=dimensions,
+        strict=False,
+        errors=build_errors,
+    )
+    if build_errors:
+        return build_errors[0]
+    results = jobs.run_collect_targets(
+        cfg,
+        targets,
+        archive=bool(cfg.hub.get("archive", True)),
+    )
+    if not results:
         return {
             "account": account,
             "connector": connector_name or "",
             "records": 0,
             "status": "failed",
-            "message": redact_text(str(e)),
+            "message": "没有可采集的目标",
         }
-
-    connector = connector_name or spec.get("connector")
-    if not connector:
-        return {
-            "account": account,
-            "connector": "",
-            "records": 0,
-            "status": "failed",
-            "message": "账号没有配置 connector",
-        }
-
-    try:
-        options = accounts_mod.connector_options(spec, account, config=cfg.data)
-    except Exception as e:  # noqa: BLE001
-        return {
-            "account": account,
-            "connector": connector,
-            "records": 0,
-            "status": "failed",
-            "message": f"凭证解析失败: {redact_text(str(e))}",
-        }
-
-    if dimensions:
-        options["dimensions"] = list(dimensions)
-
-    hub = ExpenseHub(db_path=cfg.db_path, config=cfg.data)
-    try:
-        result = hub.collect(
-            connector=connector,
-            account=account,
-            start=start or "",
-            end=end or "",
-            granularity=(granularity or "DAY").upper(),
-            dimensions=list(dimensions) if dimensions else None,
-            connector_options=options,
-            archive=bool(cfg.hub.get("archive", True)),
-        )
-    except Exception as e:  # noqa: BLE001
-        return {
-            "account": account,
-            "connector": connector,
-            "records": 0,
-            "status": "failed",
-            "message": redact_text(str(e)),
-        }
-    finally:
-        hub.close()
-
-    d = result.to_dict()
-    return {
-        "account": account,
-        "connector": connector,
-        "records": d["expense_count"],
-        "inserted": d["inserted"],
-        "updated": d["updated"],
-        "duplicates": d["duplicates"],
-        "cleaned": d.get("cleaned", 0),
-        "amount_base": d["amount_base"],
-        "base_currency": d["base_currency"],
-        "anomalies": d["anomalies"],
-        "reconcile_mismatch": d["reconcile_mismatch"],
-        "warnings": list(d.get("warnings") or []),
-        "status": "ok",
-        "message": f"新增 {d['inserted']} / 更新 {d['updated']}",
-    }
+    return results[0]
 
 
 def _describe_accounts(cfg: Config) -> List[Dict[str, Any]]:
@@ -1042,4 +1026,4 @@ def _describe_accounts(cfg: Config) -> List[Dict[str, Any]]:
 
 
 # 便于 `uvicorn costhub.api.app:app`
-app = create_app()
+app = create_app() if FASTAPI_AVAILABLE else None

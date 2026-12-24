@@ -26,14 +26,14 @@ import io
 import json
 import os
 import re
-import urllib.error
-import urllib.request
 from datetime import date
 from typing import Any, Dict, List, Optional
 
 from ..core.errors import ConnectorError
 from ..core.models import RECORD_TYPE_DETAIL, RECORD_TYPE_TOTAL, RawRecord
 from ..core.redact import redact_text, redact_url
+from . import _http
+from ._http import request_json
 from .base import BaseConnector, register
 
 SOURCE = "deepseek"
@@ -43,6 +43,7 @@ BASE_URL = "https://api.deepseek.com"
 BALANCE_PATH = "/user/balance"
 USER_AGENT = "costhub/1.0 (+https://github.com/costhub)"
 DEFAULT_TIMEOUT = 30
+_DEFAULT_REQUEST_JSON = request_json
 
 
 # --------------------------------------------------------------------------- #
@@ -140,38 +141,18 @@ def _norm_date(text: Any) -> Optional[str]:
     return None
 
 
+def _call_request_json(*args: Any, **kwargs: Any) -> Any:
+    fn = request_json
+    if fn is not _DEFAULT_REQUEST_JSON:
+        return fn(*args, **kwargs)
+    return _http.request_json(*args, **kwargs)
+
+
 def _http_get_json(
     url: str, headers: Dict[str, str], timeout: int = DEFAULT_TIMEOUT
 ) -> Dict[str, Any]:
-    """标准库 urllib 发 GET 并解析 JSON。失败一律抛 ConnectorError。
-
-    错误信息里的 URL 经 ``redact_url`` 去掉查询串，响应体 / 异常文本经
-    ``redact_text`` 脱敏，避免把查询串或凭证写进日志。
-    """
-    safe_url = redact_url(url)
-    request = urllib.request.Request(url, headers=headers, method="GET")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as exc:  # noqa: PERF203
-        detail = ""
-        try:
-            detail = redact_text(exc.read().decode("utf-8", "replace"))[:500]
-        except Exception:  # noqa: BLE001
-            detail = ""
-        raise ConnectorError(
-            f"HTTP {exc.code} {safe_url} -> {detail or redact_text(exc.reason)}"
-        ) from exc
-    except urllib.error.URLError as exc:
-        raise ConnectorError(
-            f"网络请求失败 {safe_url} -> {redact_text(exc.reason)}"
-        ) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise ConnectorError(f"网络请求失败 {safe_url} -> {redact_text(exc)}") from exc
-    try:
-        return json.loads(body)
-    except json.JSONDecodeError as exc:
-        raise ConnectorError(f"响应不是合法 JSON {safe_url} -> {exc}") from exc
+    """兼容旧调用点的薄包装，实际请求交给 :mod:`connectors._http`。"""
+    return _call_request_json("GET", url, headers=headers, timeout=timeout)
 
 
 # --------------------------------------------------------------------------- #
@@ -335,13 +316,17 @@ def parse_statement_file(
         with open(path, "r", encoding="utf-8-sig") as fh:
             text = fh.read()
     except OSError as exc:
-        raise ConnectorError(f"读取 DeepSeek 账单文件失败 {path} -> {exc}") from exc
+        raise ConnectorError(
+            f"读取 DeepSeek 账单文件失败 {path} -> {redact_text(exc)}"
+        ) from exc
 
     if path.lower().endswith(".json"):
         try:
             data = json.loads(text)
         except json.JSONDecodeError as exc:
-            raise ConnectorError(f"DeepSeek 账单文件不是合法 JSON {path} -> {exc}") from exc
+            raise ConnectorError(
+                f"DeepSeek 账单文件不是合法 JSON {path} -> {redact_text(exc)}"
+            ) from exc
         if isinstance(data, dict):
             data = data.get("items") or data.get("data") or data.get("rows") or []
         if not isinstance(data, list):
@@ -486,7 +471,7 @@ def load_balance_snapshots(directory: str) -> List[Dict[str, Any]]:
                     snapshots.extend(parse_balance_snapshot([dict(r) for r in reader]))
         except (OSError, json.JSONDecodeError) as exc:
             raise ConnectorError(
-                f"读取 DeepSeek 余额快照失败 {path} -> {exc}"
+                f"读取 DeepSeek 余额快照失败 {path} -> {redact_text(exc)}"
             ) from exc
     return snapshots
 
@@ -553,10 +538,10 @@ class DeepSeekConnector(BaseConnector):
         except ConnectorError as exc:
             raise ConnectorError(
                 f"DeepSeek 余额查询失败 [{start}~{end}] {safe_url} -> {exc}"
-            ) from exc
+            ) from (exc.__cause__ or exc)
         except Exception as exc:  # noqa: BLE001
             raise ConnectorError(
-                f"DeepSeek 余额查询失败 [{start}~{end}] {safe_url} -> {exc}"
+                f"DeepSeek 余额查询失败 [{start}~{end}] {safe_url} -> {redact_text(exc)}"
             ) from exc
 
     # ------------------------------------------------------------------ #
@@ -582,7 +567,8 @@ class DeepSeekConnector(BaseConnector):
                 raise
             except Exception as exc:  # noqa: BLE001
                 raise ConnectorError(
-                    f"DeepSeek 账单解析失败 [{start}~{end}] {statement_file} -> {exc}"
+                    f"DeepSeek 账单解析失败 [{start}~{end}] {statement_file}"
+                    f" -> {redact_text(exc)}"
                 ) from exc
 
         snapshots_dir = self.opt("snapshots_dir")
@@ -593,7 +579,8 @@ class DeepSeekConnector(BaseConnector):
                 raise
             except Exception as exc:  # noqa: BLE001
                 raise ConnectorError(
-                    f"DeepSeek 余额快照读取失败 [{start}~{end}] {snapshots_dir} -> {exc}"
+                    f"DeepSeek 余额快照读取失败 [{start}~{end}] {snapshots_dir}"
+                    f" -> {redact_text(exc)}"
                 ) from exc
             return parse_balance_snapshots(
                 snapshots, self.account, warnings=self._warnings

@@ -23,15 +23,15 @@ from __future__ import annotations
 
 import json
 import re
-import urllib.error
 import urllib.parse
-import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from ..core.errors import ConnectorError
 from ..core.models import RECORD_TYPE_DETAIL, RawRecord
-from ..core.redact import redact_text, redact_url
+from ..core.redact import redact_text
+from . import _http
+from ._http import request_json
 from .base import BaseConnector, register
 
 SOURCE = "openai"
@@ -45,6 +45,7 @@ USAGE_PATHS = {
 }
 USER_AGENT = "costhub/1.0 (+https://github.com/costhub)"
 DEFAULT_TIMEOUT = 30
+_DEFAULT_REQUEST_JSON = request_json
 
 # 翻页上限（防御性，避免异常情况下无限翻页）
 MAX_PAGES = 50
@@ -127,40 +128,20 @@ def _to_float(value: Any) -> Optional[float]:
         return None
 
 
+def _call_request_json(*args: Any, **kwargs: Any) -> Any:
+    fn = request_json
+    if fn is not _DEFAULT_REQUEST_JSON:
+        return fn(*args, **kwargs)
+    return _http.request_json(*args, **kwargs)
+
+
 def http_get_json(
     url: str,
     headers: Dict[str, str],
     timeout: int = DEFAULT_TIMEOUT,
 ) -> Dict[str, Any]:
-    """标准库 urllib 发 GET 并解析 JSON。失败一律抛 ConnectorError。
-
-    错误信息里的 URL 经 ``redact_url`` 去掉查询串，响应体 / 异常文本经
-    ``redact_text`` 脱敏，避免把查询串或凭证写进日志。
-    """
-    safe_url = redact_url(url)
-    request = urllib.request.Request(url, headers=headers, method="GET")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            detail = redact_text(exc.read().decode("utf-8", "replace"))[:500]
-        except Exception:  # noqa: BLE001
-            detail = ""
-        raise ConnectorError(
-            f"HTTP {exc.code} {safe_url} -> {detail or redact_text(exc.reason)}"
-        ) from exc
-    except urllib.error.URLError as exc:
-        raise ConnectorError(
-            f"网络请求失败 {safe_url} -> {redact_text(exc.reason)}"
-        ) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise ConnectorError(f"网络请求失败 {safe_url} -> {redact_text(exc)}") from exc
-    try:
-        return json.loads(body)
-    except json.JSONDecodeError as exc:
-        raise ConnectorError(f"响应不是合法 JSON {safe_url} -> {exc}") from exc
+    """兼容旧调用点的薄包装，实际请求交给 :mod:`connectors._http`。"""
+    return _call_request_json("GET", url, headers=headers, timeout=timeout)
 
 
 # --------------------------------------------------------------------------- #
@@ -440,22 +421,25 @@ class OpenAIConnector(BaseConnector):
             }
         )
         url = f"{self.base_url}{COSTS_PATH}?{query}"
-        rows: List[Dict[str, Any]] = []
-        pages = 0
-        while url and pages < MAX_PAGES:
-            payload = http_get_json(url, self._headers(), timeout=self.timeout)
-            for entry in payload.get("data") or []:
-                if isinstance(entry, dict):
-                    rows.append(entry)
-            url = payload.get("next_page")
-            pages += 1
-        if pages >= MAX_PAGES and url:
-            # 触顶：丢弃剩余页避免无限循环，但必须留下可定位的告警
-            self.add_warning(
+
+        def fetch_page(cursor: Any):
+            page_url = cursor or url
+            payload = http_get_json(page_url, self._headers(), timeout=self.timeout)
+            entries = [
+                entry
+                for entry in (payload.get("data") or [])
+                if isinstance(entry, dict)
+            ]
+            return entries, payload.get("next_page")
+
+        return _http.paginate(
+            fetch_page,
+            max_pages=MAX_PAGES,
+            on_truncate=lambda _cursor: self.add_warning(
                 f"OpenAI costs 翻页达到上限 {MAX_PAGES} 页，"
                 f"区间 {start}~{end} 的剩余页已截断，结果可能不完整"
-            )
-        return rows
+            ),
+        )
 
     # ------------------------------------------------------------------ #
     def fetch_usage(self, start: str, end: str, endpoint: str) -> List[Dict[str, Any]]:
@@ -474,22 +458,25 @@ class OpenAIConnector(BaseConnector):
             ]
         )
         url = f"{self.base_url}{path}?{query}"
-        buckets: List[Dict[str, Any]] = []
-        pages = 0
-        while url and pages < MAX_PAGES:
-            payload = http_get_json(url, self._headers(), timeout=self.timeout)
-            for bucket in payload.get("data") or []:
-                if isinstance(bucket, dict):
-                    buckets.append(bucket)
-            url = payload.get("next_page")
-            pages += 1
-        if pages >= MAX_PAGES and url:
-            # 与 costs 一致：截断必须可见，不得静默丢弃
-            self.add_warning(
+
+        def fetch_page(cursor: Any):
+            page_url = cursor or url
+            payload = http_get_json(page_url, self._headers(), timeout=self.timeout)
+            page_buckets = [
+                bucket
+                for bucket in (payload.get("data") or [])
+                if isinstance(bucket, dict)
+            ]
+            return page_buckets, payload.get("next_page")
+
+        return _http.paginate(
+            fetch_page,
+            max_pages=MAX_PAGES,
+            on_truncate=lambda _cursor: self.add_warning(
                 f"OpenAI usage({endpoint}) 翻页达到上限 {MAX_PAGES} 页，"
                 f"区间 {start}~{end} 的剩余页已截断，结果可能不完整"
-            )
-        return buckets
+            ),
+        )
 
     # ------------------------------------------------------------------ #
     def collect(
@@ -535,10 +522,10 @@ class OpenAIConnector(BaseConnector):
         except ConnectorError as exc:
             raise ConnectorError(
                 f"OpenAI 数据拉取失败 [{start}~{end} source={self.source}] -> {exc}"
-            ) from exc
+            ) from (exc.__cause__ or exc)
         except Exception as exc:  # noqa: BLE001
             raise ConnectorError(
-                f"OpenAI 数据拉取失败 [{start}~{end} source={self.source}] -> {exc}"
+                f"OpenAI 数据拉取失败 [{start}~{end} source={self.source}] -> {redact_text(exc)}"
             ) from exc
 
 

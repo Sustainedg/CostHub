@@ -25,15 +25,15 @@
 from __future__ import annotations
 
 import json
-import urllib.error
 import urllib.parse
-import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..core.errors import ConnectorError
 from ..core.models import RECORD_TYPE_DETAIL, RawRecord
-from ..core.redact import redact_text, redact_url
+from ..core.redact import redact_text
+from . import _http
+from ._http import request_json
 from .base import BaseConnector, register
 
 SOURCE = "stripe"
@@ -43,6 +43,7 @@ BASE_URL = "https://api.stripe.com"
 INVOICES_PATH = "/v1/invoices"
 USER_AGENT = "costhub/1.0 (+https://github.com/costhub)"
 DEFAULT_TIMEOUT = 30
+_DEFAULT_REQUEST_JSON = request_json
 
 # 翻页上限（防御性，避免异常情况下无限翻页）
 MAX_PAGES = 50
@@ -116,40 +117,20 @@ def _to_float(value: Any) -> Optional[float]:
         return None
 
 
+def _call_request_json(*args: Any, **kwargs: Any) -> Any:
+    fn = request_json
+    if fn is not _DEFAULT_REQUEST_JSON:
+        return fn(*args, **kwargs)
+    return _http.request_json(*args, **kwargs)
+
+
 def http_get_json(
     url: str,
     headers: Dict[str, str],
     timeout: int = DEFAULT_TIMEOUT,
 ) -> Dict[str, Any]:
-    """标准库 urllib 发 GET 并解析 JSON。失败一律抛 ConnectorError。
-
-    错误信息里的 URL 经 ``redact_url`` 去掉查询串，响应体 / 异常文本经
-    ``redact_text`` 脱敏，避免把查询串或凭证写进日志。
-    """
-    safe_url = redact_url(url)
-    request = urllib.request.Request(url, headers=headers, method="GET")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            detail = redact_text(exc.read().decode("utf-8", "replace"))[:500]
-        except Exception:  # noqa: BLE001
-            detail = ""
-        raise ConnectorError(
-            f"HTTP {exc.code} {safe_url} -> {detail or redact_text(exc.reason)}"
-        ) from exc
-    except urllib.error.URLError as exc:
-        raise ConnectorError(
-            f"网络请求失败 {safe_url} -> {redact_text(exc.reason)}"
-        ) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise ConnectorError(f"网络请求失败 {safe_url} -> {redact_text(exc)}") from exc
-    try:
-        return json.loads(body)
-    except json.JSONDecodeError as exc:
-        raise ConnectorError(f"响应不是合法 JSON {safe_url} -> {exc}") from exc
+    """兼容旧调用点的薄包装，实际请求交给 :mod:`connectors._http`。"""
+    return _call_request_json("GET", url, headers=headers, timeout=timeout)
 
 
 # --------------------------------------------------------------------------- #
@@ -360,27 +341,29 @@ class StripeConnector(BaseConnector):
             params.append(("status", self.status))
         url = f"{self.base_url}{INVOICES_PATH}?{urllib.parse.urlencode(params)}"
 
-        invoices: List[Dict[str, Any]] = []
-        pages = 0
-        while url and pages < MAX_PAGES:
-            payload = http_get_json(url, self._headers(), timeout=self.timeout)
-            for invoice in payload.get("data") or []:
-                if isinstance(invoice, dict):
-                    invoices.append(invoice)
-            if not payload.get("has_more"):
-                break
-            last = invoices[-1].get("id") if invoices else None
+        def fetch_page(cursor: Any):
+            page_url = cursor or url
+            payload = http_get_json(page_url, self._headers(), timeout=self.timeout)
+            page_invoices = [
+                invoice
+                for invoice in (payload.get("data") or [])
+                if isinstance(invoice, dict)
+            ]
+            if not payload.get("has_more") or not page_invoices:
+                return page_invoices, None
+            last = page_invoices[-1].get("id")
             if not last:
-                break
-            nxt = urllib.parse.urlsplit(url)
+                return page_invoices, None
+            nxt = urllib.parse.urlsplit(page_url)
             query = urllib.parse.parse_qsl(nxt.query)
             query = [(k, v) for k, v in query if k != "starting_after"]
             query.append(("starting_after", last))
-            url = urllib.parse.urlunsplit(
+            next_url = urllib.parse.urlunsplit(
                 (nxt.scheme, nxt.netloc, nxt.path, urllib.parse.urlencode(query), nxt.fragment)
             )
-            pages += 1
-        return invoices
+            return page_invoices, next_url
+
+        return _http.paginate(fetch_page, max_pages=MAX_PAGES)
 
     # ------------------------------------------------------------------ #
     def collect(
@@ -397,10 +380,10 @@ class StripeConnector(BaseConnector):
         except ConnectorError as exc:
             raise ConnectorError(
                 f"Stripe 发票拉取失败 [{start}~{end}] -> {exc}"
-            ) from exc
+            ) from (exc.__cause__ or exc)
         except Exception as exc:  # noqa: BLE001
             raise ConnectorError(
-                f"Stripe 发票拉取失败 [{start}~{end}] -> {exc}"
+                f"Stripe 发票拉取失败 [{start}~{end}] -> {redact_text(exc)}"
             ) from exc
         return parse_invoice_response(
             {"data": invoices}, self.account, warnings=self._warnings

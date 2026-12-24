@@ -38,6 +38,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..core.errors import ConnectorError
 from ..core.models import RECORD_TYPE_DETAIL, RECORD_TYPE_TOTAL, RawRecord
+from ..core.redact import redact_text
 from .base import BaseConnector, register
 
 SOURCE = "saas"
@@ -308,14 +309,18 @@ def parse_statement_file(
         with open(path, "r", encoding="utf-8-sig") as fh:
             text = fh.read()
     except OSError as exc:
-        raise ConnectorError(f"读取 SaaS 账单文件失败 {path} -> {exc}") from exc
+        raise ConnectorError(
+            f"读取 SaaS 账单文件失败 {path} -> {redact_text(exc)}"
+        ) from exc
 
     name = os.path.basename(path)
     if path.lower().endswith(".json"):
         try:
             data = json.loads(text)
         except json.JSONDecodeError as exc:
-            raise ConnectorError(f"SaaS 账单文件不是合法 JSON {path} -> {exc}") from exc
+            raise ConnectorError(
+                f"SaaS 账单文件不是合法 JSON {path} -> {redact_text(exc)}"
+            ) from exc
         if isinstance(data, dict):
             for key in ("items", "data", "rows", "records"):
                 if isinstance(data.get(key), list):
@@ -503,11 +508,11 @@ class SaaSConnector(BaseConnector):
                 )
             except ConnectorError as exc:
                 raise ConnectorError(
-                    f"SaaS 账单导入失败 [{start}~{end}] {path} -> {exc}"
-                ) from exc
+                    f"SaaS 账单导入失败 [{start}~{end}] {path} -> {redact_text(exc)}"
+                ) from (exc.__cause__ or exc)
             except Exception as exc:  # noqa: BLE001
                 raise ConnectorError(
-                    f"SaaS 账单导入失败 [{start}~{end}] {path} -> {exc}"
+                    f"SaaS 账单导入失败 [{start}~{end}] {path} -> {redact_text(exc)}"
                 ) from exc
             records.extend(recs)
             warnings.extend(warns)
