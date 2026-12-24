@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS bill_archives (
     source        TEXT NOT NULL,
     account       TEXT NOT NULL DEFAULT '',
     period        TEXT NOT NULL DEFAULT '',
+    granularity   TEXT NOT NULL DEFAULT '',
     kind          TEXT NOT NULL DEFAULT 'raw',
     file_path     TEXT NOT NULL,
     sha256        TEXT NOT NULL DEFAULT '',
@@ -104,7 +105,7 @@ CREATE TABLE IF NOT EXISTS bill_archives (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_archive_key
-    ON bill_archives(source, account, period, kind);
+    ON bill_archives(source, account, period, granularity, kind);
 
 -- 异常检测结果
 CREATE TABLE IF NOT EXISTS anomalies (
@@ -196,14 +197,69 @@ def connect(db_path: str) -> sqlite3.Connection:
     return conn
 
 
+#: 既有表的新增列迁移清单：``{表名: {列名: ALTER 语句}}``。
+#: SCHEMA 里的索引会引用这些列，所以必须**先补列再执行 SCHEMA**，
+#: 否则旧库会报 ``no such column``。只增列、不改既有列，重复执行安全。
+COLUMN_UPGRADES: Dict[str, Dict[str, str]] = {
+    "bill_archives": {
+        "granularity": (
+            "ALTER TABLE bill_archives ADD COLUMN"
+            " granularity TEXT NOT NULL DEFAULT ''"
+        ),
+    },
+}
+
+
 def init_db(conn: sqlite3.Connection) -> sqlite3.Connection:
     """建表（幂等，可重复调用）。
 
-    表结构用 ``CREATE TABLE IF NOT EXISTS`` 声明，打开已有库时不会改动数据。
+    顺序固定为「补旧库缺列 → 建表与索引 → 校正索引定义」：表结构用
+    ``CREATE TABLE IF NOT EXISTS`` 声明，打开已有库时不会改动数据。
     """
+    _apply_column_upgrades(conn)
     conn.executescript(SCHEMA)
+    _ensure_archive_index(conn)
     conn.commit()
     return conn
+
+
+def _apply_column_upgrades(conn: sqlite3.Connection) -> None:
+    """给已有库补齐新增列。
+
+    表名、列名与 DDL 全部来自模块常量 :data:`COLUMN_UPGRADES`，不接受外部输入；
+    表还不存在时跳过（由之后的 ``SCHEMA`` 直接建出完整结构）。
+    """
+    for table, columns in COLUMN_UPGRADES.items():
+        exists = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        if exists is None:
+            continue
+        existing = {
+            str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")
+        }
+        for name, ddl in columns.items():
+            if name not in existing:
+                conn.execute(ddl)
+
+
+def _ensure_archive_index(conn: sqlite3.Connection) -> None:
+    """保证归档唯一索引包含 ``granularity``。
+
+    旧库上 ``CREATE UNIQUE INDEX IF NOT EXISTS`` 不会替换已有索引，
+    这里检查索引定义，缺 ``granularity`` 时重建（旧行该列统一为空字符串，
+    原索引已保证唯一，重建不会冲突）。
+    """
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_archive_key'"
+    ).fetchone()
+    if row is not None and "granularity" in str(row[0] or ""):
+        return
+    conn.execute("DROP INDEX IF EXISTS idx_archive_key")
+    conn.execute(
+        "CREATE UNIQUE INDEX idx_archive_key"
+        " ON bill_archives(source, account, period, granularity, kind)"
+    )
 
 
 def open_db(db_path: str) -> sqlite3.Connection:
@@ -463,6 +519,7 @@ def record_archive(
     source: str,
     account: str,
     period: str,
+    granularity: str,
     kind: str,
     file_path: str,
     sha256: str = "",
@@ -471,22 +528,23 @@ def record_archive(
     currency: str = "",
 ) -> int:
     conn.execute(
-        "INSERT INTO bill_archives (source, account, period, kind, file_path, sha256,"
-        " record_count, amount_base, currency, created_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?)"
-        " ON CONFLICT(source, account, period, kind) DO UPDATE SET"
+        "INSERT INTO bill_archives (source, account, period, granularity, kind,"
+        " file_path, sha256, record_count, amount_base, currency, created_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+        " ON CONFLICT(source, account, period, granularity, kind) DO UPDATE SET"
         " file_path=excluded.file_path, sha256=excluded.sha256,"
         " record_count=excluded.record_count, amount_base=excluded.amount_base,"
         " currency=excluded.currency, created_at=excluded.created_at",
         (
-            source, account, period, kind, file_path, sha256, record_count,
-            amount_base, currency, now(),
+            source, account, period, granularity, kind, file_path, sha256,
+            record_count, amount_base, currency, now(),
         ),
     )
     conn.commit()
     row = conn.execute(
-        "SELECT id FROM bill_archives WHERE source=? AND account=? AND period=? AND kind=?",
-        (source, account, period, kind),
+        "SELECT id FROM bill_archives"
+        " WHERE source=? AND account=? AND period=? AND granularity=? AND kind=?",
+        (source, account, period, granularity, kind),
     ).fetchone()
     return int(row["id"]) if row else 0
 

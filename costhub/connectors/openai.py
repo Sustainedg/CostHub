@@ -450,8 +450,11 @@ class OpenAIConnector(BaseConnector):
             url = payload.get("next_page")
             pages += 1
         if pages >= MAX_PAGES and url:
-            # 触顶：丢弃剩余页，避免无限循环
-            pass
+            # 触顶：丢弃剩余页避免无限循环，但必须留下可定位的告警
+            self.add_warning(
+                f"OpenAI costs 翻页达到上限 {MAX_PAGES} 页，"
+                f"区间 {start}~{end} 的剩余页已截断，结果可能不完整"
+            )
         return rows
 
     # ------------------------------------------------------------------ #
@@ -480,6 +483,12 @@ class OpenAIConnector(BaseConnector):
                     buckets.append(bucket)
             url = payload.get("next_page")
             pages += 1
+        if pages >= MAX_PAGES and url:
+            # 与 costs 一致：截断必须可见，不得静默丢弃
+            self.add_warning(
+                f"OpenAI usage({endpoint}) 翻页达到上限 {MAX_PAGES} 页，"
+                f"区间 {start}~{end} 的剩余页已截断，结果可能不完整"
+            )
         return buckets
 
     # ------------------------------------------------------------------ #

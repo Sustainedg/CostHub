@@ -372,7 +372,7 @@ SQLite（WAL 模式），单文件，默认 `data/costhub.db`。
 |---|---|---|
 | `expenses` | 标准化后的费用明细 | `UNIQUE(dedup_key)` |
 | `collect_runs` | 采集日志 | 无 |
-| `bill_archives` | 账单归档清单 | `UNIQUE(source, account, period, kind)` |
+| `bill_archives` | 账单归档清单 | `UNIQUE(source, account, period, granularity, kind)` |
 | `reconciliations` | 对账结果 | `UNIQUE(source, account, period, granularity)` |
 | `anomalies` | 异常检测结果 | 无（按 `dedup_key + kind` 覆盖写） |
 | `users` | 管理员账户（PBKDF2-HMAC-SHA256 散列 + 盐） | `username` 唯一 |
@@ -383,8 +383,10 @@ SQLite（WAL 模式），单文件，默认 `data/costhub.db`。
 - 重复采集 → 行数不变，金额更新（出账延迟 / 退款 / 重算自动修正）；
 - 不会因为多采几次而膨胀。
 
-归档文件按 `来源/账号/日期` 分桶写成 JSONL，放在 `archive_dir`，
-一份原始（`raw`）、一份标准化（`normalized`）。
+归档文件按 `来源/账号/日期` 分桶写成 JSON，文件名带粒度
+`<period>.<granularity>.<kind>.json`，放在 `archive_dir`，一份原始（`raw`）、
+一份标准化（`normalized`）。粒度必须进文件名与唯一键：DAY 与 MONTH 可能落在
+同一个 `period`（当月 1 号），不区分会互相覆盖。
 
 `users` / `auth_sessions` 是纯新增表，用 `CREATE TABLE IF NOT EXISTS` 建出，旧库打开时自动补齐。
 

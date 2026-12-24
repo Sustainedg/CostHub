@@ -32,7 +32,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from costhub.config import DEFAULTS, Config  # noqa: E402
-from costhub.core.errors import IntegrationError  # noqa: E402
+from costhub.core.errors import ConnectorError, IntegrationError  # noqa: E402
 from costhub.core.models import (  # noqa: E402
     CATEGORIES,
     LEDGER_FIELDS,
@@ -966,7 +966,7 @@ class TestHubQueryLayer(HubTestCase):
                     self.archive_dir,
                     "aliyun_bailian",
                     "prod",
-                    f"2026-12-01.{kind}.json",
+                    f"2026-12-01.DAY.{kind}.json",
                 )
             )
             self.assertEqual(row["file_path"], expected)
@@ -977,6 +977,7 @@ class TestHubQueryLayer(HubTestCase):
                 "source",
                 "account",
                 "period",
+                "granularity",
                 "kind",
                 "generated_at",
                 "record_count",
@@ -986,6 +987,7 @@ class TestHubQueryLayer(HubTestCase):
             self.assertEqual(payload["source"], "aliyun_bailian")
             self.assertEqual(payload["account"], "prod")
             self.assertEqual(payload["period"], "2026-12-01")
+            self.assertEqual(payload["granularity"], "DAY")
             self.assertEqual(payload["kind"], kind)
             self.assertEqual(payload["record_count"], 1)
             self.assertEqual(len(payload["records"]), 1)
@@ -2662,7 +2664,7 @@ class TestMonthOnlyFallback(HubTestCase):
 # 数据库初始化：空库建表
 # --------------------------------------------------------------------------- #
 class TestSchemaInit(unittest.TestCase):
-    """没有历史数据，因此不需要库结构升级逻辑：空库直接建出完整表结构。"""
+    """空库直接建出完整表结构；旧库打开时按 ``COLUMN_UPGRADES`` 补齐新增列。"""
 
     def setUp(self):
         from costhub.hub import db as hub_db
@@ -2702,6 +2704,47 @@ class TestSchemaInit(unittest.TestCase):
         finally:
             conn.close()
         self.assertEqual(count, 0)
+
+    def test_old_database_gets_archive_granularity_column_and_index(self):
+        """旧库（bill_archives 无 granularity、旧唯一索引）必须能直接打开。"""
+        path = os.path.join(self.tmp, "old.db")
+        conn = self.hub_db.connect(path)
+        try:
+            conn.executescript(
+                "CREATE TABLE bill_archives ("
+                " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                " source TEXT NOT NULL, account TEXT NOT NULL DEFAULT '',"
+                " period TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'raw',"
+                " file_path TEXT NOT NULL, sha256 TEXT NOT NULL DEFAULT '',"
+                " record_count INTEGER NOT NULL DEFAULT 0, amount_base REAL,"
+                " currency TEXT NOT NULL DEFAULT '',"
+                " created_at TEXT NOT NULL DEFAULT '');"
+                "CREATE UNIQUE INDEX idx_archive_key"
+                " ON bill_archives(source, account, period, kind);"
+                "INSERT INTO bill_archives (source, account, period, kind, file_path)"
+                " VALUES ('aliyun_bailian', 'prod', '2026-12-01', 'raw', '/tmp/x.json');"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        for _ in range(2):  # 重复迁移必须幂等
+            conn = self.hub_db.open_db(path)
+            try:
+                columns = {
+                    str(row[1])
+                    for row in conn.execute("PRAGMA table_info(bill_archives)")
+                }
+                index_sql = conn.execute(
+                    "SELECT sql FROM sqlite_master"
+                    " WHERE type='index' AND name='idx_archive_key'"
+                ).fetchone()[0]
+                kept = conn.execute("SELECT COUNT(*) FROM bill_archives").fetchone()[0]
+            finally:
+                conn.close()
+            self.assertIn("granularity", columns)
+            self.assertIn("granularity", index_sql)
+            self.assertEqual(kept, 1)
 
 
 # --------------------------------------------------------------------------- #
@@ -3487,6 +3530,172 @@ class TestRecordTypeArgument(unittest.TestCase):
         )
         self.assertEqual(_record_type_arg(argparse.Namespace()), "")
         self.assertEqual(_record_type_arg(argparse.Namespace(record_type=None)), "")
+
+
+class TestPhase0Fixes(unittest.TestCase):
+    """Phase 0：核对配置透传、采集失败留痕、归档粒度隔离、翻页截断告警。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="costhub-phase0-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _hub(self, hub_cfg=None, name="c.db"):
+        config = {"archive_dir": os.path.join(self.tmp, "archive")}
+        if hub_cfg:
+            config["hub"] = hub_cfg
+        return ExpenseHub(db_path=os.path.join(self.tmp, name), config=config)
+
+    def test_hub_config_drives_reconcile_tolerance(self):
+        records = [
+            make_raw(
+                transaction_id="p0-total",
+                amount=100.0,
+                record_type=RECORD_TYPE_TOTAL,
+            ),
+            make_raw(transaction_id="p0-d1", amount=40.0),
+            make_raw(transaction_id="p0-d2", amount=50.0),
+        ]
+        hub = self._hub(name="default.db")
+        try:
+            result = hub.import_records(
+                records, source="aliyun_bailian", account="prod", archive=False
+            )
+        finally:
+            hub.close()
+        # 默认容差 0.01：合计 100 与明细 90 相差 10，必须判为 mismatch
+        self.assertEqual(result.reconcile_mismatch, 1)
+
+        hub = self._hub({"reconcile_tolerance": 20.0}, name="loose.db")
+        try:
+            result = hub.import_records(
+                records, source="aliyun_bailian", account="prod", archive=False
+            )
+        finally:
+            hub.close()
+        self.assertEqual(result.reconcile_mismatch, 0)
+        self.assertEqual(result.reconcile_ok, 1)
+
+    def test_hub_config_drives_spike_detection(self):
+        records = [
+            make_raw(transaction_id=f"p0-spike-{i}", amount=amount)
+            for i, amount in enumerate([1.0, 1.0, 1.0, 1.0, 100.0])
+        ]
+        hub = self._hub(
+            {"spike_multiplier": 5.0, "spike_min_samples": 5}, name="spike.db"
+        )
+        try:
+            hub.import_records(
+                records, source="aliyun_bailian", account="prod", archive=False
+            )
+            self.assertEqual(len(hub.anomalies(kind="spike")), 1)
+        finally:
+            hub.close()
+
+        # 样本数门槛调高后不再判定尖峰，说明配置真的传到了 detect()
+        hub = self._hub(
+            {"spike_multiplier": 5.0, "spike_min_samples": 10}, name="nosample.db"
+        )
+        try:
+            hub.import_records(
+                records, source="aliyun_bailian", account="prod", archive=False
+            )
+            self.assertEqual(hub.anomalies(kind="spike"), [])
+        finally:
+            hub.close()
+
+    def test_collect_failure_writes_error_run_without_secrets(self):
+        secret = "sk-phase0-should-not-leak"
+
+        class BrokenConnector:
+            name = "aliyun_bailian"
+            account = "prod"
+            warnings = []
+
+            def collect(self, start, end, granularity="DAY", dimensions=None):
+                raise ConnectorError(
+                    f"HTTP 500 https://api.example.com/v1/cost?api_key={secret}"
+                )
+
+        hub = self._hub()
+        try:
+            with self.assertRaises(ConnectorError):
+                hub.collect(
+                    BrokenConnector(),
+                    account="prod",
+                    start="2026-12-01",
+                    end="2026-12-01",
+                    archive=False,
+                )
+            rows = hub.conn.execute(
+                "SELECT status, message FROM collect_runs WHERE status='error'"
+            ).fetchall()
+        finally:
+            hub.close()
+        self.assertEqual(len(rows), 1)
+        message = rows[0]["message"]
+        # 查询串被整段丢弃（redact_url），密钥不得出现在日志里
+        self.assertNotIn(secret, message)
+        self.assertNotIn("api_key=", message)
+        self.assertIn("https://api.example.com/v1/cost", message)
+
+    def test_day_and_month_archives_use_separate_files(self):
+        hub = self._hub()
+        try:
+            result = hub.import_records(
+                [
+                    make_raw(transaction_id="p0-day", amount=1.0, granularity="DAY"),
+                    make_raw(
+                        transaction_id="p0-month", amount=1.0, granularity="MONTH"
+                    ),
+                ],
+                source="aliyun_bailian",
+                account="prod",
+                archive=True,
+            )
+            archives = hub.archives()
+        finally:
+            hub.close()
+        self.assertEqual(result.archives, 1)
+        # DAY 与 MONTH 各归档 raw + normalized，共 4 条记录、4 个文件
+        self.assertEqual(len(archives), 4)
+        paths = {row["file_path"] for row in archives}
+        self.assertEqual(len(paths), 4)
+        folder = os.path.join(self.tmp, "archive", "aliyun_bailian", "prod")
+        for granularity in ("DAY", "MONTH"):
+            for kind in ("raw", "normalized"):
+                path = os.path.abspath(
+                    os.path.join(
+                        folder, f"2026-12-01.{granularity}.{kind}.json"
+                    )
+                )
+                self.assertIn(path, paths)
+                self.assertTrue(os.path.exists(path))
+
+    def test_openai_pagination_truncation_is_warned(self):
+        from costhub.connectors.openai import MAX_PAGES, OpenAIConnector
+
+        credentials = {"credentials": {"api_key": "synthetic-openai-key"}}
+        payload = {
+            "data": [],
+            "next_page": "https://api.openai.com/v1/organization/costs?page=next",
+        }
+
+        costs = OpenAIConnector("prod", dict(credentials, source="costs"))
+        with mock.patch(
+            "costhub.connectors.openai.http_get_json", return_value=payload
+        ) as get:
+            costs.collect("2026-12-01", "2026-12-02", "DAY")
+        self.assertEqual(get.call_count, MAX_PAGES)
+        self.assertTrue(any("翻页达到上限" in w for w in costs.warnings))
+
+        usage = OpenAIConnector("prod", dict(credentials, source="usage"))
+        with mock.patch(
+            "costhub.connectors.openai.http_get_json", return_value=payload
+        ):
+            usage.collect("2026-12-01", "2026-12-02", "DAY")
+        self.assertTrue(any("翻页达到上限" in w for w in usage.warnings))
 
 
 if __name__ == "__main__":

@@ -31,6 +31,7 @@ from ..core.models import (
     RawRecord,
     normalize_dimensions,
 )
+from ..core.redact import redact_text
 from ..connectors import create_connector
 from ..normalization.pipeline import Normalizer
 from ..normalization.rules import NormalizationRules
@@ -64,6 +65,14 @@ from .query import top_items as query_top_items
 from .query import trend as query_trend
 from .reconcile import reconcile as reconcile_expenses
 from .reconcile import summarize as summarize_reconciliation
+
+
+#: 核对 / 异常检测的默认阈值。配置项在 ``config.hub`` 下，缺省时用这里的值；
+#: 集中成常量而不是散在调用点，改口径只需改一处。
+DEFAULT_RECONCILE_TOLERANCE = 0.01
+DEFAULT_RECONCILE_TOLERANCE_RATIO = 0.001
+DEFAULT_SPIKE_MULTIPLIER = 5.0
+DEFAULT_SPIKE_MIN_SAMPLES = 5
 
 
 # --------------------------------------------------------------------------- #
@@ -157,6 +166,21 @@ class ExpenseHub:
         self.normalizer = Normalizer(self.rules)
         hub_cfg = self.config.get("hub") or {}
         self.vendor_categories = dict(hub_cfg.get("vendor_categories") or {})
+        # 核对 / 异常检测的阈值统一由 config.hub 透传，避免改配置却不生效。
+        self.reconcile_tolerance = float(
+            hub_cfg.get("reconcile_tolerance", DEFAULT_RECONCILE_TOLERANCE)
+        )
+        self.reconcile_tolerance_ratio = float(
+            hub_cfg.get(
+                "reconcile_tolerance_ratio", DEFAULT_RECONCILE_TOLERANCE_RATIO
+            )
+        )
+        self.spike_multiplier = float(
+            hub_cfg.get("spike_multiplier", DEFAULT_SPIKE_MULTIPLIER)
+        )
+        self.spike_min_samples = int(
+            hub_cfg.get("spike_min_samples", DEFAULT_SPIKE_MIN_SAMPLES)
+        )
         self.conn = conn or open_db(db_path)
 
     # ------------------------------------------------------------------ #
@@ -204,17 +228,23 @@ class ExpenseHub:
         result.account = account or getattr(conn_obj, "account", "")
 
         try:
-            raw_records = conn_obj.collect(
-                start=start,
-                end=end,
+            raw_records = self._collect_raw(
+                conn_obj, start, end, result.granularity, dimensions
+            )
+        except Exception as e:  # noqa: BLE001 - 采集失败要先留痕再原样上抛
+            # 采集失败也要留痕：先写 error 批次，再把原异常抛给调用方。
+            log_run(
+                self.conn,
+                connector=result.connector,
+                account=result.account,
+                start_date=start,
+                end_date=end,
                 granularity=result.granularity,
-                dimensions=list(dimensions) if dimensions else None,
+                status="error",
+                message=redact_text(str(e)),
+                duration_ms=int((time.time() - t0) * 1000),
             )
-        except TypeError:
-            # 兼容不接受 dimensions 的连接器
-            raw_records = conn_obj.collect(
-                start=start, end=end, granularity=result.granularity
-            )
+            raise
         raw_records = list(raw_records or [])
         result.raw_count = len(raw_records)
         try:
@@ -280,7 +310,11 @@ class ExpenseHub:
             )
 
         # ---- 6. 第三层：核对 ------------------------------------------- #
-        recon = reconcile_expenses(expenses)
+        recon = reconcile_expenses(
+            expenses,
+            tolerance=self.reconcile_tolerance,
+            tolerance_ratio=self.reconcile_tolerance_ratio,
+        )
         self._record_reconciliations(recon)
         recon_summary = summarize_reconciliation(recon)
         result.reconciliations = recon_summary["checked"]
@@ -289,7 +323,11 @@ class ExpenseHub:
         result.reconcile_missing = recon_summary["missing_total"]
 
         # ---- 7. 第三层：异常检测 --------------------------------------- #
-        anomalies = detect_anomalies(expenses)
+        anomalies = detect_anomalies(
+            expenses,
+            spike_multiplier=self.spike_multiplier,
+            spike_min_samples=self.spike_min_samples,
+        )
         self._record_anomalies(anomalies)
         result.anomalies = len(anomalies)
 
@@ -369,7 +407,11 @@ class ExpenseHub:
         result.updated = write["updated"]
         result.skipped = write["skipped"]
 
-        recon = reconcile_expenses(expenses)
+        recon = reconcile_expenses(
+            expenses,
+            tolerance=self.reconcile_tolerance,
+            tolerance_ratio=self.reconcile_tolerance_ratio,
+        )
         self._record_reconciliations(recon)
         result.reconciliations = len(recon)
         s = summarize_reconciliation(recon)
@@ -377,7 +419,11 @@ class ExpenseHub:
         result.reconcile_mismatch = s["mismatch"]
         result.reconcile_missing = s["missing_total"]
 
-        anomalies = detect_anomalies(expenses)
+        anomalies = detect_anomalies(
+            expenses,
+            spike_multiplier=self.spike_multiplier,
+            spike_min_samples=self.spike_min_samples,
+        )
         self._record_anomalies(anomalies)
         result.anomalies = len(anomalies)
 
@@ -499,6 +545,30 @@ class ExpenseHub:
                 expense_id=a.expense_id,
                 payload=a.payload,
             )
+
+    # ------------------------------------------------------------------ #
+    def _collect_raw(
+        self,
+        conn_obj: Any,
+        start: str,
+        end: str,
+        granularity: str,
+        dimensions: Optional[Iterable[str]],
+    ) -> List[RawRecord]:
+        """调用连接器取原始记录，兼容不接受 ``dimensions`` 的实现。"""
+        try:
+            raw_records = conn_obj.collect(
+                start=start,
+                end=end,
+                granularity=granularity,
+                dimensions=list(dimensions) if dimensions else None,
+            )
+        except TypeError:
+            # 兼容不接受 dimensions 的连接器
+            raw_records = conn_obj.collect(
+                start=start, end=end, granularity=granularity
+            )
+        return list(raw_records or [])
 
     # ------------------------------------------------------------------ #
     def _make_connector(

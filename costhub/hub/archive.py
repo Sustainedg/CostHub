@@ -6,9 +6,11 @@
 
 归档目录结构::
 
-    <archive_dir>/<source>/<account>/<period>.json
+    <archive_dir>/<source>/<account>/<period>.<granularity>.<kind>.json
 
-同一 (source, account, period, kind) 只保留一份，重跑会覆盖并更新 sha256。
+同一 (source, account, period, granularity, kind) 只保留一份，重跑会覆盖并更新
+sha256。粒度必须进文件名：DAY 与 MONTH 可能落在同一个 period（当月 1 号），
+不区分就会互相覆盖。
 """
 
 from __future__ import annotations
@@ -47,6 +49,11 @@ def _safe(part: str) -> str:
     return "".join(c if c.isalnum() or c in "-_." else "_" for c in str(part)) or "unknown"
 
 
+def _granularity_of(record: Any) -> str:
+    """取记录粒度；缺失时归为 ``DAY``（与落库默认值一致）。"""
+    return str(getattr(record, "granularity", "") or "DAY").upper()
+
+
 # --------------------------------------------------------------------------- #
 # 归档
 # --------------------------------------------------------------------------- #
@@ -58,10 +65,10 @@ def archive_expenses(
     account: str = "",
     kind: str = KIND_NORMALIZED,
 ) -> List[Dict[str, Any]]:
-    """把标准化后的费用按周期归档成 JSON。"""
-    buckets: Dict[str, List[Expense]] = {}
+    """把标准化后的费用按 (周期, 粒度) 归档成 JSON。"""
+    buckets: Dict[Any, List[Expense]] = {}
     for e in expenses or []:
-        buckets.setdefault(_period_of(e), []).append(e)
+        buckets.setdefault((_period_of(e), _granularity_of(e)), []).append(e)
     return _write_buckets(
         conn, buckets, archive_dir, source, account, kind,
         lambda e: e.to_dict(),
@@ -78,10 +85,10 @@ def archive_raw_records(
     account: str = "",
     kind: str = KIND_RAW,
 ) -> List[Dict[str, Any]]:
-    """把连接器产出的原始记录按周期归档成 JSON。"""
-    buckets: Dict[str, List[RawRecord]] = {}
+    """把连接器产出的原始记录按 (周期, 粒度) 归档成 JSON。"""
+    buckets: Dict[Any, List[RawRecord]] = {}
     for r in records or []:
-        buckets.setdefault(_period_of(r), []).append(r)
+        buckets.setdefault((_period_of(r), _granularity_of(r)), []).append(r)
     return _write_buckets(
         conn, buckets, archive_dir, source, account, kind,
         lambda r: r.to_dict(),
@@ -92,7 +99,7 @@ def archive_raw_records(
 
 def _write_buckets(
     conn: sqlite3.Connection,
-    buckets: Dict[str, List[Any]],
+    buckets: Dict[Any, List[Any]],
     archive_dir: str,
     source: str,
     account: str,
@@ -104,16 +111,19 @@ def _write_buckets(
     from .db import record_archive
 
     out: List[Dict[str, Any]] = []
-    for period, items in sorted(buckets.items()):
+    for (period, granularity), items in sorted(buckets.items()):
         src = source or (items[0].source if items else "")
         acct = account or (getattr(items[0], "account", "") if items else "")
         folder = os.path.join(archive_dir, _safe(src), _safe(acct))
         os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, f"{_safe(period)}.{_safe(kind)}.json")
+        path = os.path.join(
+            folder, f"{_safe(period)}.{_safe(granularity)}.{_safe(kind)}.json"
+        )
         payload = {
             "source": src,
             "account": acct,
             "period": period,
+            "granularity": granularity,
             "kind": kind,
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "record_count": len(items),
@@ -130,6 +140,7 @@ def _write_buckets(
             source=src,
             account=acct,
             period=period,
+            granularity=granularity,
             kind=kind,
             file_path=os.path.abspath(path),
             sha256=digest,
@@ -142,6 +153,7 @@ def _write_buckets(
                 "id": archive_id,
                 "path": os.path.abspath(path),
                 "period": period,
+                "granularity": granularity,
                 "record_count": len(items),
                 "sha256": digest,
                 "amount_base": round(amount, 6),

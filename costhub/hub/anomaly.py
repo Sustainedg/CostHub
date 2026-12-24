@@ -206,14 +206,24 @@ def check_missing_total(expenses: List[Expense]) -> List[Anomaly]:
 # 入口
 # --------------------------------------------------------------------------- #
 def detect(
-    expenses: Iterable[Expense], spike_multiplier: float = 5.0
+    expenses: Iterable[Expense],
+    spike_multiplier: float = 5.0,
+    spike_min_samples: int = 5,
 ) -> List[Anomaly]:
-    """跑全部检查，返回异常列表。"""
+    """跑全部检查，返回异常列表。
+
+    ``spike_multiplier`` / ``spike_min_samples`` 由 Hub 从 ``config.hub`` 透传，
+    改配置即可生效（样本数不足时不做尖峰判定）。
+    """
     items = list(expenses or [])
     out: List[Anomaly] = []
     for e in items:
         out.extend(check_single(e))
-    out.extend(check_spikes(items, multiplier=spike_multiplier))
+    out.extend(
+        check_spikes(
+            items, multiplier=spike_multiplier, min_samples=spike_min_samples
+        )
+    )
     out.extend(check_mixed_currency(items))
     out.extend(check_missing_total(items))
     return out
