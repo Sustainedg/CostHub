@@ -143,6 +143,7 @@
     accRegion: $('acc-region'),
     accMode: $('acc-mode'),
     accModeEnv: $('acc-mode-env'),
+    accModeAkEnv: $('acc-mode-ak-env'),
     accModeAk: $('acc-mode-ak'),
     accModeProfile: $('acc-mode-profile'),
     accModeIni: $('acc-mode-ini'),
@@ -151,6 +152,9 @@
     accAkEnv: $('acc-ak-env'),
     accSkEnv: $('acc-sk-env'),
     accTokenEnv: $('acc-token-env'),
+    accAkIdEnv: $('acc-ak-id-env'),
+    accAkSecretEnv: $('acc-ak-secret-env'),
+    accSessionTokenEnv: $('acc-session-token-env'),
     accAkId: $('acc-ak-id'),
     accAkSecret: $('acc-ak-secret'),
     accSecurityToken: $('acc-security-token'),
@@ -572,6 +576,7 @@
         applyDefaultGranularity(meta.default_granularity);
       }
       state.connectors = Array.isArray(meta.connectors) ? meta.connectors : [];
+      state.connectorMeta = Array.isArray(meta.connectors) ? meta.connectors : [];
       state.integrationsMeta = Array.isArray(meta.integrations) ? meta.integrations : [];
 
       state.vendors = Array.isArray(meta.vendors) ? meta.vendors : [];
@@ -1040,10 +1045,13 @@
 
   var MODE_NAMES = {
     env: '环境变量',
+    ak_env: 'AccessKey 环境变量',
     ak: 'AccessKey',
     profile: 'CLI profile',
     ini: 'credentials.ini',
+    api_key_env: 'API Key 环境变量',
     api_key: 'API Key',
+    token_env: 'Token 环境变量',
     token: 'Token',
     none: '未配置凭证'
   };
@@ -1170,6 +1178,9 @@
       els.accConnector.appendChild(fallback);
     }
     state.connectors = connectors || [];
+    if (meta.connector_credential_modes) {
+      state.credentialModeMap = meta.connector_credential_modes;
+    }
     state.integrationsMeta = Array.isArray(meta.integrations) ? meta.integrations : [];
 
     renderAccounts(data);
@@ -1227,11 +1238,14 @@
   /* 账号管理 */
 
   function accountDetailText(a) {
-    var connector = a.connector || 'aliyun_bailian';
     switch (a.credential_mode) {
       case 'env':
         return '环境变量：' + (a.ak_env || '-') + ' / ' + (a.sk_env || '-') +
           (a.token_env ? ' / ' + a.token_env : '');
+      case 'ak_env':
+        return '环境变量：' + (a.access_key_id_env || '-') + ' / ' +
+          (a.access_key_secret_env || '-') +
+          (a.session_token_env ? ' / ' + a.session_token_env : '');
       case 'ak':
         return 'AccessKey ID：' + (a.access_key_id_set ? '已配置（脱敏）' : '未配置') +
           '　Secret：' + (a.access_key_secret_set ? '已配置（脱敏）' : '未配置');
@@ -1241,16 +1255,20 @@
       case 'ini':
         return 'credentials.ini：' + (a.credentials_file || '-') +
           (a.profile_name ? ' / ' + a.profile_name : '');
+      case 'api_key_env':
+        return 'API Key 环境变量：' + (a.api_key_env || '-') +
+          (a.api_key ? '（已配置脱敏）' : '');
       case 'api_key':
         return 'API Key 环境变量：' + (a.api_key_env || '-') +
           (a.api_key ? '（已配置脱敏）' : '');
+      case 'token_env':
+        return 'Token 环境变量：' + (a.token_env || '-') +
+          (a.token ? '（已配置脱敏）' : '');
       case 'token':
         return 'Token 环境变量：' + (a.token_env || '-') +
           (a.token ? '（已配置脱敏）' : '');
       default:
-        return connector === 'aliyun_bailian'
-          ? '未配置凭证（采集时会提示凭证不可用）'
-          : '未配置凭证（请选择该连接器支持的凭证方式）';
+        return '未配置凭证（采集时会提示凭证不可用）';
     }
   }
 
@@ -1322,20 +1340,54 @@
     }
   }
 
-  function applyAccountModeVisibility() {
-    var connector = els.accConnector.value || 'aliyun_bailian';
-    var isAliyun = connector === 'aliyun_bailian';
-    var mode = els.accMode.value;
-    if (!isAliyun && ['env', 'profile', 'ini'].indexOf(mode) >= 0) {
-      mode = 'api_key';
-      els.accMode.value = mode;
+  function connectorMeta(name) {
+    var items = state.connectorMeta || [];
+    for (var i = 0; i < items.length; i++) {
+      if (items[i] && items[i].name === name) return items[i];
     }
-    els.accModeEnv.hidden = !(isAliyun && mode === 'env');
-    els.accModeProfile.hidden = !(isAliyun && mode === 'profile');
-    els.accModeIni.hidden = !(isAliyun && mode === 'ini');
+    return null;
+  }
+
+  function credentialModesFor(name) {
+    var meta = connectorMeta(name);
+    var modes = meta && Array.isArray(meta.credential_modes) ? meta.credential_modes : null;
+    if ((!modes || !modes.length) && state.credentialModeMap && state.credentialModeMap[name]) {
+      modes = state.credentialModeMap[name];
+    }
+    if (!modes || !modes.length) {
+      modes = ['api_key_env', 'api_key', 'token_env', 'token', 'ak_env', 'ak', 'none'];
+    }
+    var out = [];
+    modes.forEach(function (m) {
+      var code = (typeof m === 'string') ? m : (m && m.mode);
+      var label = (m && typeof m === 'object') ? m.label : '';
+      if (code) out.push({ mode: code, label: label || MODE_NAMES[code] || code });
+    });
+    return out;
+  }
+
+  function applyAccountModeVisibility(preferred) {
+    var connector = els.accConnector.value || 'aliyun_bailian';
+    var allowed = credentialModesFor(connector);
+    var current = (typeof preferred === 'string') ? preferred : els.accMode.value;
+    els.accMode.innerHTML = '';
+    allowed.forEach(function (m) {
+      var opt = document.createElement('option');
+      opt.value = m.mode;
+      opt.textContent = m.label;
+      els.accMode.appendChild(opt);
+    });
+    var valid = false;
+    allowed.forEach(function (m) { if (m.mode === current) valid = true; });
+    els.accMode.value = valid ? current : (allowed[0] ? allowed[0].mode : 'none');
+    var mode = els.accMode.value;
+    els.accModeEnv.hidden = mode !== 'env';
+    els.accModeAkEnv.hidden = mode !== 'ak_env';
+    els.accModeProfile.hidden = mode !== 'profile';
+    els.accModeIni.hidden = mode !== 'ini';
     els.accModeAk.hidden = mode !== 'ak';
-    els.accModeApikey.hidden = mode !== 'api_key';
-    els.accModeToken.hidden = mode !== 'token';
+    els.accModeApikey.hidden = !(mode === 'api_key' || mode === 'api_key_env');
+    els.accModeToken.hidden = !(mode === 'token' || mode === 'token_env');
   }
 
   function openAccountForm(acc) {
@@ -1353,14 +1405,13 @@
     }
     fillInput(els.accDescription, acc ? acc.description : '');
     fillInput(els.accRegion, acc ? acc.region : '');
-    var mode = acc ? acc.credential_mode : 'env';
-    if (connector !== 'aliyun_bailian' && ['env', 'profile', 'ini'].indexOf(mode) >= 0) {
-      mode = 'api_key';
-    }
-    els.accMode.value = mode || 'none';
+    var desiredMode = acc ? (acc.credential_mode || '') : '';
     fillInput(els.accAkEnv, acc ? acc.ak_env : '');
     fillInput(els.accSkEnv, acc ? acc.sk_env : '');
     fillInput(els.accTokenEnv, acc ? acc.token_env : '');
+    fillInput(els.accAkIdEnv, acc ? acc.access_key_id_env : '');
+    fillInput(els.accAkSecretEnv, acc ? acc.access_key_secret_env : '');
+    fillInput(els.accSessionTokenEnv, acc ? acc.session_token_env : '');
     fillInput(els.accAkId, acc ? acc.access_key_id : '');
     fillInput(els.accAkSecret, acc ? acc.access_key_secret : '');
     fillInput(els.accSecurityToken, acc ? acc.security_token : '');
@@ -1372,7 +1423,7 @@
     fillInput(els.accApiKey, acc ? acc.api_key : '');
     fillInput(els.accTokenEnvName, acc ? acc.token_env : '');
     fillInput(els.accTokenValue, acc ? acc.token : '');
-    applyAccountModeVisibility();
+    applyAccountModeVisibility(desiredMode);
   }
 
   function closeAccountForm() {
@@ -1393,6 +1444,9 @@
       ak_env: valOf(els.accAkEnv),
       sk_env: valOf(els.accSkEnv),
       token_env: valOf(els.accTokenEnvName) || valOf(els.accTokenEnv),
+      access_key_id_env: valOf(els.accAkIdEnv),
+      access_key_secret_env: valOf(els.accAkSecretEnv),
+      session_token_env: valOf(els.accSessionTokenEnv),
       access_key_id: valOf(els.accAkId),
       access_key_secret: valOf(els.accAkSecret),
       security_token: valOf(els.accSecurityToken),

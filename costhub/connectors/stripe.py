@@ -291,6 +291,13 @@ class StripeConnector(BaseConnector):
         "timeout": DEFAULT_TIMEOUT,
     }
     credential_fields = ["api_key"]
+    txn_scope = "global"
+    full_snapshot = False
+    dimension_mapping = {"PRICE_ID": "sku"}
+    credential_modes = [
+        {"mode": "api_key_env", "label": "环境变量（api_key_env）"},
+        {"mode": "api_key", "label": "直接填写 API Key（不推荐）"},
+    ]
     capabilities = {
         "granularities": ["DAY", "MONTH"],
         "emits_total": False,

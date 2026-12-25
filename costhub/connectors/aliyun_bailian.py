@@ -512,6 +512,24 @@ class AliyunBailianConnector(BaseConnector):
         "security_token",
         "profile",
     ]
+    #: 交易号全局唯一；按窗口返回全量快照（重算后旧行需被 superseded）。
+    txn_scope = "global"
+    full_snapshot = True
+    #: 厂商维度 -> 规范属性（供 L2 生成 Expense.attributes，业务账本使用）。
+    dimension_mapping = {
+        "API_KEY_ID": "api_key",
+        "BASE_MODEL": "model",
+        "MAAS_TYPE": "service",
+        "WORKSPACE_ID": "workspace",
+        "BUSINESS_REGION": "region",
+    }
+    #: 设置页可用凭证模式：环境变量(ak_env/sk_env) / CLI profile / ini / 明文 AK。
+    credential_modes = [
+        {"mode": "env", "label": "环境变量（推荐）"},
+        {"mode": "profile", "label": "aliyun CLI profile"},
+        {"mode": "ini", "label": "credentials.ini 文件"},
+        {"mode": "ak", "label": "直接填写 AccessKey（不推荐）"},
+    ]
     capabilities = {
         "granularities": ["DAY", "MONTH"],
         "emits_total": True,

@@ -90,6 +90,7 @@ def _base_filters(
     category: str = "",
     record_type: str = DEFAULT_RECORD_TYPE,
     granularity: str = "",
+    include_superseded: bool = False,
 ) -> Dict[str, Any]:
     """把查询参数翻译成 ``_where()`` 认识的过滤器字典。
 
@@ -116,6 +117,8 @@ def _base_filters(
         f["record_type"] = record_type
     if granularity:
         f["granularity"] = granularity
+    if include_superseded:
+        f["include_superseded"] = True
     return f
 
 
@@ -297,6 +300,7 @@ def records(
     category: str = "",
     record_type: str = DEFAULT_RECORD_TYPE,
     granularity: str = "",
+    include_superseded: bool = False,
     limit: Optional[int] = None,
     offset: int = 0,
     exclude_zero: bool = False,
@@ -310,7 +314,8 @@ def records(
     给了就只返回那个粒度的行。明细列表不替用户做「用哪套数据」的决定。
     """
     filters = _base_filters(
-        start, end, source, vendor, account, fee_type, category, record_type, granularity
+        start, end, source, vendor, account, fee_type, category, record_type,
+        granularity, include_superseded,
     )
     if exclude_zero:
         filters["exclude_zero"] = True
@@ -328,6 +333,7 @@ def count_records(
     category: str = "",
     record_type: str = DEFAULT_RECORD_TYPE,
     granularity: str = "",
+    include_superseded: bool = False,
     exclude_zero: bool = False,
 ) -> int:
     """数一数有多少行满足 ``records()`` 的同一组过滤条件。
@@ -338,7 +344,8 @@ def count_records(
     拿来当分页总数会出现「total 和 items 对不上」。
     """
     filters = _base_filters(
-        start, end, source, vendor, account, fee_type, category, record_type, granularity
+        start, end, source, vendor, account, fee_type, category, record_type,
+        granularity, include_superseded,
     )
     if exclude_zero:
         filters["exclude_zero"] = True

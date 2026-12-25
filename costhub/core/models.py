@@ -32,6 +32,36 @@ RECORD_TYPE_DETAIL = "detail"
 RECORD_TYPE_TOTAL = "total"
 RECORD_TYPES = [RECORD_TYPE_DETAIL, RECORD_TYPE_TOTAL]
 
+#: 事实类型：费用 / 用量 / 余额。L2 按此路由到不同的表，避免用量与余额
+#: 污染费用主表（``expenses``）以及由它派生的对账与异常检测。
+FACT_KIND_COST = "cost"
+FACT_KIND_USAGE = "usage"
+FACT_KIND_BALANCE = "balance"
+FACT_KINDS = [FACT_KIND_COST, FACT_KIND_USAGE, FACT_KIND_BALANCE]
+
+#: 交易编号作用域。``global``：交易号全局唯一（云账单的账单号等）；
+#: ``account``：交易号只在账号内唯一（文件型 / SaaS / 局部 ID），入库前需带上账号前缀。
+TXN_SCOPE_GLOBAL = "global"
+TXN_SCOPE_ACCOUNT = "account"
+
+#: 连接器可映射的规范属性键（``Expense.attributes`` 的取值域）。
+CANONICAL_ATTRIBUTES = (
+    "api_key",
+    "project",
+    "model",
+    "service",
+    "region",
+    "workspace",
+    "sku",
+    "instance",
+    "cost_center",
+)
+
+#: 账本状态：``active`` 参与一切统计；``superseded`` 是被全量快照替换掉的旧行，
+#: 只在审计（``include_superseded=True``）时可见。
+LEDGER_STATUS_ACTIVE = "active"
+LEDGER_STATUS_SUPERSEDED = "superseded"
+
 # --------------------------------------------------------------------------- #
 # 统一供应商字典（第二层把厂商原始名映射到这里）
 # --------------------------------------------------------------------------- #
@@ -192,6 +222,21 @@ CONNECTOR_DEFAULT_VENDORS: Dict[str, str] = {}
 CONNECTOR_VENDOR_CATEGORIES: Dict[str, str] = {}
 
 
+def _normalize_credential_mode(mode: Any) -> Dict[str, Any]:
+    """把连接器声明的凭证模式规整成 ``{"mode": ..., "label": ...}``。
+
+    允许连接器用字符串（``"ak_env"``）或字典（``{"mode": "ak", "label": "..."}``）
+    两种写法声明；设置页只依赖 ``mode`` 字段，``label`` 缺省时为空。
+    """
+    if isinstance(mode, dict):
+        code = str(mode.get("mode") or "").strip()
+        label = str(mode.get("label") or "").strip()
+    else:
+        code = str(mode or "").strip()
+        label = ""
+    return {"mode": code, "label": label} if code else {"mode": "", "label": label}
+
+
 def register_connector_metadata(
     connector: str,
     vendor: str = "",
@@ -199,11 +244,19 @@ def register_connector_metadata(
     vendor_aliases: Optional[Dict[str, str]] = None,
     dimensions: Optional[List[Dict[str, str]]] = None,
     default_category: str = "",
+    txn_scope: str = TXN_SCOPE_GLOBAL,
+    full_snapshot: bool = False,
+    dimension_mapping: Optional[Dict[str, str]] = None,
+    credential_modes: Optional[List[Any]] = None,
 ) -> None:
     """登记连接器声明的供应商词典、维度词典与默认分类。
 
     词典在运行期原地扩展，因此 ``/api/meta``、标准化层和分类层无需修改共享表
     就能识别新平台。重复注册同一连接器时以最后一次声明为准。
+
+    多厂商语义（Phase 2）也在这里登记：``txn_scope``（身份作用域）、
+    ``full_snapshot``（是否按窗口返回全量快照）、``dimension_mapping``
+    （厂商维度 -> 规范属性）与 ``credential_modes``（设置页可用的凭证模式）。
 
     ``connector`` 为空字符串时抛 :class:`ValueError`。
     """
@@ -247,18 +300,64 @@ def register_connector_metadata(
     if default_category and vendor:
         CONNECTOR_VENDOR_CATEGORIES[vendor] = str(default_category)
 
+    # 渠道展示名默认取连接器 label；已显式声明的渠道名（如阿里云）保持不动，
+    # 这样新增厂商只需在连接器类上声明 label，无需再改这张共享表。
+    if connector not in CHANNEL_NAMES:
+        CHANNEL_NAMES[connector] = str(label or connector)
+
     CONNECTOR_METADATA[connector] = {
         "vendor": vendor,
         "label": str(label or ""),
         "vendor_aliases": dict(aliases),
         "dimensions": dims,
         "default_category": str(default_category or ""),
+        "txn_scope": str(txn_scope or TXN_SCOPE_GLOBAL),
+        "full_snapshot": bool(full_snapshot),
+        "dimension_mapping": {
+            str(k): str(v) for k, v in (dimension_mapping or {}).items() if k and v
+        },
+        "credential_modes": [_normalize_credential_mode(m) for m in (credential_modes or [])],
     }
 
 
 # --------------------------------------------------------------------------- #
 # RawRecord —— 第一层产出
 # --------------------------------------------------------------------------- #
+@dataclass
+class ConnectorCapabilities:
+    """连接器能力声明的强类型视图（与 ``BaseConnector.capabilities`` 字典同构）。
+
+    保留字典形态是为了兼容既有 ``/api/meta`` 输出；本 dataclass 供需要类型信息的
+    调用方按需构造，不改变连接器目前的声明方式。
+    """
+
+    granularities: List[str] = field(default_factory=lambda: ["DAY", "MONTH"])
+    emits_total: bool = False
+    fact_kinds: List[str] = field(default_factory=lambda: [FACT_KIND_COST])
+    data_start_date: Optional[str] = None
+    max_span_days: Optional[int] = None
+    max_span_months: Optional[int] = None
+    settle_lag_days: int = 0
+    txn_scope: str = TXN_SCOPE_GLOBAL
+    full_snapshot: bool = False
+    feeds: List[str] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """转成普通字典（可直接塞进 ``capabilities``）。"""
+        return {
+            "granularities": list(self.granularities),
+            "emits_total": bool(self.emits_total),
+            "fact_kinds": list(self.fact_kinds),
+            "data_start_date": self.data_start_date,
+            "max_span_days": self.max_span_days,
+            "max_span_months": self.max_span_months,
+            "settle_lag_days": int(self.settle_lag_days),
+            "txn_scope": self.txn_scope,
+            "full_snapshot": bool(self.full_snapshot),
+            "feeds": list(self.feeds),
+        }
+
+
 @dataclass
 class RawRecord:
     """连接器产出的原始记录。
@@ -286,6 +385,8 @@ class RawRecord:
     unit: Optional[str] = None              # 数量单位
     granularity: str = "DAY"                # DAY | MONTH
     record_type: str = RECORD_TYPE_DETAIL   # detail | total
+    kind: str = FACT_KIND_COST              # cost | usage | balance
+    feed: str = ""                          # 同一连接器下的取数/数据流标识（可空）
     dimensions: Dict[str, Any] = field(default_factory=dict)   # 厂商分组维度
     raw: Dict[str, Any] = field(default_factory=dict)          # 原始响应片段（归档用）
 
@@ -334,6 +435,12 @@ class Expense:
     flags: List[str] = field(default_factory=list)   # 异常标记（第三层写入）
     raw: Dict[str, Any] = field(default_factory=dict)
     ingested_at: Optional[str] = None
+    # ---- Phase 2：接入点身份、规范属性与快照账本 ----
+    source_id: str = ""                     # 接入点：connector:account[:feed]
+    attributes: Dict[str, Any] = field(default_factory=dict)  # 规范属性（model/service/...）
+    ledger_status: str = LEDGER_STATUS_ACTIVE                 # active | superseded
+    first_run_id: Optional[int] = None      # 首次入库的采集批次
+    last_run_id: Optional[int] = None       # 最近一次触及的采集批次
 
     # ------------------------------------------------------------------ #
     def to_dict(self) -> Dict[str, Any]:
@@ -345,7 +452,7 @@ class Expense:
         return d
 
     def to_row(self) -> tuple:
-        """转成落库用的 25 列元组（顺序与 ``db.EXPENSE_COLUMNS`` 去掉 id 后一致）。"""
+        """转成落库用的 30 列元组（顺序与 ``db.EXPENSE_COLUMNS`` 去掉 id/updated_at 后一致）。"""
         return (
             self.transaction_id,
             self.source,
@@ -372,6 +479,11 @@ class Expense:
             json.dumps(self.flags or [], ensure_ascii=False),
             json.dumps(self.raw or {}, ensure_ascii=False),
             self.ingested_at or "",
+            self.source_id or "",
+            json.dumps(self.attributes or {}, ensure_ascii=False, sort_keys=True),
+            self.ledger_status or LEDGER_STATUS_ACTIVE,
+            self.first_run_id,
+            self.last_run_id,
         )
 
     @staticmethod
@@ -382,6 +494,12 @@ class Expense:
                 v = row[col]
                 return json.loads(v) if v else default
             except (json.JSONDecodeError, TypeError, KeyError, IndexError):
+                return default
+
+        def _get(col, default=None):
+            try:
+                return row[col]
+            except (KeyError, IndexError):
                 return default
 
         return Expense(
@@ -410,7 +528,200 @@ class Expense:
             flags=_json("flags", []),
             raw=_json("raw", {}),
             ingested_at=row["ingested_at"] or None,
+            source_id=str(_get("source_id", "") or ""),
+            attributes=_json("attributes", {}),
+            ledger_status=str(_get("ledger_status", LEDGER_STATUS_ACTIVE) or LEDGER_STATUS_ACTIVE),
+            first_run_id=_get("first_run_id", None),
+            last_run_id=_get("last_run_id", None),
         )
+
+
+# --------------------------------------------------------------------------- #
+# 接入点标识
+# --------------------------------------------------------------------------- #
+def make_source_id(connector: str, account: str = "", feed: str = "") -> str:
+    """接入点标识：``connector:account``，有 ``feed`` 时追加 ``:feed``。
+
+    同一厂商用不同取数方式（feed）或不同账号采集时 ``source_id`` 不同，
+    跨账号 / 跨取数方式零撞键；全量快照替换也以它为作用域。
+    """
+    base = f"{connector or ''}:{account or ''}"
+    return f"{base}:{feed}" if feed else base
+
+
+# --------------------------------------------------------------------------- #
+# 用量事实 / 余额快照（Phase 2 分表）
+# --------------------------------------------------------------------------- #
+def _json_load(value: Any, default: Any) -> Any:
+    try:
+        return json.loads(value) if value else default
+    except (json.JSONDecodeError, TypeError):
+        return default
+
+
+@dataclass
+class UsageFact:
+    """用量事实（token 数 / 请求数等）。**不进 expenses**，单独落 ``usage_facts``。"""
+
+    source: str
+    vendor: str
+    account: str = ""
+    occurred_at: str = ""
+    period: str = ""
+    granularity: str = "DAY"
+    metric: str = "usage"
+    item: str = ""
+    quantity: Optional[float] = None
+    unit: str = ""
+    dimensions: Dict[str, Any] = field(default_factory=dict)
+    attributes: Dict[str, Any] = field(default_factory=dict)
+    source_id: str = ""
+    dedup_key: str = ""
+    raw: Dict[str, Any] = field(default_factory=dict)
+    ingested_at: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d["dimensions"] = self.dimensions or {}
+        d["attributes"] = self.attributes or {}
+        d["raw"] = self.raw or {}
+        return d
+
+    def to_row(self) -> tuple:
+        """落库用的 17 列元组（顺序同 ``db.USAGE_FACT_COLUMNS`` 去掉 id/updated_at）。"""
+        return (
+            self.source_id or "",
+            self.source,
+            self.vendor,
+            self.account or "",
+            self.occurred_at,
+            self.period,
+            self.granularity or "DAY",
+            self.metric or "usage",
+            self.item or "",
+            self.quantity,
+            self.unit or "",
+            json.dumps(self.dimensions or {}, ensure_ascii=False, sort_keys=True),
+            json.dumps(self.attributes or {}, ensure_ascii=False, sort_keys=True),
+            self.dedup_key,
+            json.dumps(self.raw or {}, ensure_ascii=False),
+            self.ingested_at or "",
+        )
+
+    @staticmethod
+    def from_row(row) -> "UsageFact":
+        def _get(col, default=None):
+            try:
+                return row[col]
+            except (KeyError, IndexError):
+                return default
+
+        return UsageFact(
+            source=_get("source", "") or "",
+            vendor=_get("vendor", "") or "",
+            account=_get("account", "") or "",
+            occurred_at=_get("occurred_at", "") or "",
+            period=_get("period", "") or "",
+            granularity=_get("granularity", "DAY") or "DAY",
+            metric=_get("metric", "usage") or "usage",
+            item=_get("item", "") or "",
+            quantity=_get("quantity"),
+            unit=_get("unit", "") or "",
+            dimensions=_json_load(_get("dimensions"), {}),
+            attributes=_json_load(_get("attributes"), {}),
+            source_id=_get("source_id", "") or "",
+            dedup_key=_get("dedup_key", "") or "",
+            raw=_json_load(_get("raw"), {}),
+            ingested_at=_get("ingested_at"),
+        )
+
+
+@dataclass
+class BalanceSnapshot:
+    """余额快照。**不进 expenses**，单独落 ``balance_snapshots``。"""
+
+    source: str
+    vendor: str
+    account: str = ""
+    as_of: str = ""
+    currency: str = "CNY"
+    balance: float = 0.0
+    source_id: str = ""
+    dedup_key: str = ""
+    raw: Dict[str, Any] = field(default_factory=dict)
+    ingested_at: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d["raw"] = self.raw or {}
+        return d
+
+    def to_row(self) -> tuple:
+        """落库用的 10 列元组（顺序同 ``db.BALANCE_SNAPSHOT_COLUMNS`` 去掉 id）。"""
+        return (
+            self.source_id or "",
+            self.source,
+            self.vendor,
+            self.account or "",
+            self.as_of,
+            self.currency or "CNY",
+            float(self.balance or 0),
+            self.dedup_key,
+            json.dumps(self.raw or {}, ensure_ascii=False),
+            self.ingested_at or "",
+        )
+
+    @staticmethod
+    def from_row(row) -> "BalanceSnapshot":
+        def _get(col, default=None):
+            try:
+                return row[col]
+            except (KeyError, IndexError):
+                return default
+
+        return BalanceSnapshot(
+            source=_get("source", "") or "",
+            vendor=_get("vendor", "") or "",
+            account=_get("account", "") or "",
+            as_of=_get("as_of", "") or "",
+            currency=_get("currency", "CNY") or "CNY",
+            balance=float(_get("balance", 0) or 0),
+            source_id=_get("source_id", "") or "",
+            dedup_key=_get("dedup_key", "") or "",
+            raw=_json_load(_get("raw"), {}),
+            ingested_at=_get("ingested_at"),
+        )
+
+
+def compute_usage_dedup_key(fact: UsageFact) -> str:
+    """用量事实去重键：按接入点 + 周期 + 指标 + 条目 + 单位 + 维度生成稳定哈希。"""
+    dims = json.dumps(fact.dimensions or {}, ensure_ascii=False, sort_keys=True)
+    payload = "|".join([
+        "usage",
+        fact.source,
+        fact.source_id or "",
+        fact.account or "",
+        fact.period or "",
+        (fact.granularity or "DAY").upper(),
+        fact.metric or "",
+        fact.item or "",
+        fact.unit or "",
+        dims,
+    ])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+def compute_balance_dedup_key(snapshot: BalanceSnapshot) -> str:
+    """余额快照去重键：同一接入点 / 日期 / 币种只保留最新一条。"""
+    payload = "|".join([
+        "balance",
+        snapshot.source,
+        snapshot.source_id or "",
+        snapshot.account or "",
+        snapshot.as_of or "",
+        (snapshot.currency or "").upper(),
+    ])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
 # --------------------------------------------------------------------------- #
@@ -497,10 +808,12 @@ BUSINESS_LEDGER_FIELDS: List[str] = [
 
 def expense_business_fields(expense: Expense) -> Dict[str, Any]:
     """Expense -> 业务视角的派生字段（渠道 / Key / 业务类型 / 名称 / 口径标签）。"""
+    attrs = expense.attributes or {}
     dims = expense.dimensions or {}
     raw = expense.raw or {}
     api_key = str(
-        dims.get("API_KEY_ID")
+        attrs.get("api_key")
+        or dims.get("API_KEY_ID")
         or dims.get("api_key")
         or raw.get("api_key")
         or ""
@@ -508,6 +821,7 @@ def expense_business_fields(expense: Expense) -> Dict[str, Any]:
     maas_type = str(
         raw.get("maas_type_name")
         or dims.get("MAAS_TYPE_NAME")
+        or attrs.get("service")
         or raw.get("maas_type")
         or dims.get("MAAS_TYPE")
         or dims.get("maas_type")
@@ -519,7 +833,9 @@ def expense_business_fields(expense: Expense) -> Dict[str, Any]:
     name = str(
         raw.get("base_model_name")
         or dims.get("BASE_MODEL_NAME")
+        or attrs.get("model")
         or expense.item
+        or attrs.get("sku")
         or base_model
         or ""
     )
@@ -612,6 +928,15 @@ __all__ = [
     "RECORD_TYPES",
     "RECORD_TYPE_DETAIL",
     "RECORD_TYPE_TOTAL",
+    "FACT_KIND_COST",
+    "FACT_KIND_USAGE",
+    "FACT_KIND_BALANCE",
+    "FACT_KINDS",
+    "TXN_SCOPE_GLOBAL",
+    "TXN_SCOPE_ACCOUNT",
+    "CANONICAL_ATTRIBUTES",
+    "LEDGER_STATUS_ACTIVE",
+    "LEDGER_STATUS_SUPERSEDED",
     "VENDORS",
     "VENDOR_NAMES",
     "FEE_TYPES",
@@ -634,8 +959,14 @@ __all__ = [
     "CONNECTOR_DEFAULT_VENDORS",
     "CONNECTOR_VENDOR_CATEGORIES",
     "register_connector_metadata",
+    "make_source_id",
+    "ConnectorCapabilities",
     "RawRecord",
     "Expense",
+    "UsageFact",
+    "BalanceSnapshot",
+    "compute_usage_dedup_key",
+    "compute_balance_dedup_key",
     "compute_dedup_key",
     "LEDGER_FIELDS",
     "BUSINESS_LEDGER_FIELDS",

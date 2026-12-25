@@ -30,7 +30,12 @@ from datetime import date
 from typing import Any, Dict, List, Optional
 
 from ..core.errors import ConnectorError
-from ..core.models import RECORD_TYPE_DETAIL, RECORD_TYPE_TOTAL, RawRecord
+from ..core.models import (
+    FACT_KIND_BALANCE,
+    RECORD_TYPE_DETAIL,
+    RECORD_TYPE_TOTAL,
+    RawRecord,
+)
 from ..core.redact import redact_text, redact_url
 from . import _http
 from ._http import request_json
@@ -203,6 +208,7 @@ def parse_balance_response(
                 item="DeepSeek 账户余额",
                 granularity="DAY",
                 record_type=RECORD_TYPE_TOTAL,
+                kind=FACT_KIND_BALANCE,
                 dimensions={"BALANCE_TYPE": "total_balance"},
                 raw=dict(info),
             )
@@ -489,6 +495,13 @@ class DeepSeekConnector(BaseConnector):
     supports_dimensions = False
     default_options = {"base_url": BASE_URL, "timeout": DEFAULT_TIMEOUT}
     credential_fields = ["api_key"]
+    txn_scope = "global"
+    full_snapshot = False
+    dimension_mapping = {"MODEL": "model"}
+    credential_modes = [
+        {"mode": "api_key_env", "label": "环境变量（api_key_env）"},
+        {"mode": "api_key", "label": "直接填写 API Key（不推荐）"},
+    ]
     capabilities = {
         "granularities": ["DAY", "MONTH"],
         "emits_total": False,

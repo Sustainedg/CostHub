@@ -28,6 +28,7 @@ from ..core.errors import ConnectorError, CredentialError
 from ..core.models import (
     RECORD_TYPE_DETAIL,
     RECORD_TYPE_TOTAL,
+    TXN_SCOPE_GLOBAL,
     RawRecord,
     register_connector_metadata,
 )
@@ -101,6 +102,15 @@ class BaseConnector:
     # 凭证声明
     requires_credentials: bool = True
     credential_fields: List[str] = []
+    # ---- Phase 2：多厂商语义声明 ----
+    #: 身份作用域：``global``（交易号全局唯一）或 ``account``（交易号只在账号内唯一）
+    txn_scope: str = TXN_SCOPE_GLOBAL
+    #: 是否按窗口返回全量快照（true 时 L3 会把本窗口缺席的旧行标为 superseded）
+    full_snapshot: bool = False
+    #: 厂商维度键 -> 规范属性（见 ``core.models.CANONICAL_ATTRIBUTES``）
+    dimension_mapping: Dict[str, str] = {}
+    #: 设置页可选的凭证模式（``env`` / ``ak_env`` / ``ak`` / ``api_key_env`` ...）
+    credential_modes: List[Any] = []
 
     def __init__(self, account: str, options: Optional[Dict[str, Any]] = None):
         self.account = account
@@ -300,6 +310,17 @@ class BaseConnector:
             "default_category": str(cls.default_category or ""),
             "credential_fields": list(cls.credential_fields or []),
             "requires_credentials": bool(cls.requires_credentials),
+            "txn_scope": str(getattr(cls, "txn_scope", TXN_SCOPE_GLOBAL) or TXN_SCOPE_GLOBAL),
+            "full_snapshot": bool(getattr(cls, "full_snapshot", False)),
+            "dimension_mapping": dict(getattr(cls, "dimension_mapping", None) or {}),
+            "credential_modes": [
+                dict(m) if isinstance(m, dict) else {"mode": str(m), "label": ""}
+                for m in (getattr(cls, "credential_modes", None) or [])
+            ],
+            "credential_mode_codes": [
+                (m.get("mode") if isinstance(m, dict) else str(m))
+                for m in (getattr(cls, "credential_modes", None) or [])
+            ],
         }
 
 
@@ -338,6 +359,10 @@ def _register_metadata(name: str, cls: type) -> None:
         vendor_aliases=dict(getattr(cls, "vendor_aliases", None) or {}),
         dimensions=dims,
         default_category=str(getattr(cls, "default_category", "") or ""),
+        txn_scope=str(getattr(cls, "txn_scope", TXN_SCOPE_GLOBAL) or TXN_SCOPE_GLOBAL),
+        full_snapshot=bool(getattr(cls, "full_snapshot", False)),
+        dimension_mapping=dict(getattr(cls, "dimension_mapping", None) or {}),
+        credential_modes=list(getattr(cls, "credential_modes", None) or []),
     )
 
 

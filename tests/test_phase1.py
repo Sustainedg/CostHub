@@ -60,15 +60,16 @@ class TestMigrations(unittest.TestCase):
                 [m[0] for m in migrations.MIGRATIONS]
                 == sorted(m[0] for m in migrations.MIGRATIONS)
             )
-            self.assertEqual(migrations.apply_migrations(conn), 1)
-            self.assertEqual(migrations.apply_migrations(conn), 1)
+            self.assertEqual(migrations.apply_migrations(conn), 2)
+            self.assertEqual(migrations.apply_migrations(conn), 2)
             rows = conn.execute(
                 "SELECT version, description, applied_at FROM schema_version"
             ).fetchall()
-            self.assertEqual(len(rows), 1)
-            self.assertEqual(rows[0]["version"], 1)
-            self.assertTrue(rows[0]["description"])
-            self.assertTrue(rows[0]["applied_at"])
+            self.assertEqual(len(rows), 2)
+            self.assertEqual({r["version"] for r in rows}, {1, 2})
+            for row in rows:
+                self.assertTrue(row["description"])
+                self.assertTrue(row["applied_at"])
             tables = {
                 r["name"]
                 for r in conn.execute(
@@ -84,6 +85,8 @@ class TestMigrations(unittest.TestCase):
                 "reconciliations",
                 "users",
                 "auth_sessions",
+                "usage_facts",
+                "balance_snapshots",
             ):
                 self.assertIn(table, tables)
             run_cols = {
@@ -91,6 +94,14 @@ class TestMigrations(unittest.TestCase):
             }
             for col in ("source_id", "feed", "warnings_count", "error"):
                 self.assertIn(col, run_cols)
+            expense_cols = {
+                r[1] for r in conn.execute("PRAGMA table_info(expenses)")
+            }
+            for col in (
+                "source_id", "attributes", "ledger_status",
+                "first_run_id", "last_run_id",
+            ):
+                self.assertIn(col, expense_cols)
         finally:
             conn.close()
 
@@ -172,7 +183,7 @@ class TestMigrations(unittest.TestCase):
                 self.assertIn(col, run_cols)
             self.assertIn("granularity", archive_cols)
             self.assertIn("granularity", index_sql)
-            self.assertEqual(version_rows, 1)
+            self.assertEqual(version_rows, 2)
 
 
 class TestSharedHttp(unittest.TestCase):

@@ -32,7 +32,28 @@ ACCOUNT_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,32}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 DEFAULT_AK_ENV = "ALIBABA_CLOUD_ACCESS_KEY_ID"
 DEFAULT_SK_ENV = "ALIBABA_CLOUD_ACCESS_KEY_SECRET"
-ACCOUNT_MODES = ("env", "ak", "profile", "ini", "none", "api_key", "token")
+ACCOUNT_MODES = (
+    "env",
+    "ak_env",
+    "ak",
+    "profile",
+    "ini",
+    "api_key_env",
+    "api_key",
+    "token_env",
+    "token",
+    "none",
+)
+#: 连接器未声明 ``credential_modes`` 时的兜底（通用 AK/SK、API Key、Token）。
+DEFAULT_CREDENTIAL_MODES = [
+    "api_key_env",
+    "api_key",
+    "token_env",
+    "token",
+    "ak_env",
+    "ak",
+    "none",
+]
 SECRET_KEY_PARTS = (
     "secret", "token", "api_key", "credential", "header", "access_key",
     "password",
@@ -225,24 +246,47 @@ def _save_accounts(cfg: Config, data: Dict[str, Any]) -> None:
     _atomic_write_json(cfg.accounts_file, out)
 
 
+def _connector_credential_modes(connector: str) -> List[str]:
+    """读取连接器声明的凭证模式（``mode`` 列表）；未声明时用通用兜底。"""
+    try:
+        cls = get_connector_class(connector) if connector else None
+    except Exception:  # noqa: BLE001 - 未知连接器交给兜底
+        cls = None
+    modes: List[str] = []
+    for item in getattr(cls, "credential_modes", None) or []:
+        code = item.get("mode") if isinstance(item, dict) else item
+        code = str(code or "").strip()
+        if code and code not in modes:
+            modes.append(code)
+    return modes or list(DEFAULT_CREDENTIAL_MODES)
+
+
 def _account_mode(spec: Dict[str, Any], connector: str = "") -> str:
+    """根据账号配置里已填的字段推断凭证模式（元数据驱动，不再对百炼特判）。"""
     spec = spec or {}
-    if connector and connector != "aliyun_bailian":
-        if spec.get("api_key") or spec.get("api_key_env"):
-            return "api_key"
-        if spec.get("token") or spec.get("token_env"):
-            return "token"
-        if spec.get("access_key_id") or spec.get("access_key_id_env"):
-            return "ak"
-        return "none"
-    if spec.get("access_key_id") or spec.get("access_key_secret"):
-        return "ak"
-    if spec.get("ak_env") or spec.get("sk_env") or spec.get("token_env"):
+    modes = set(_connector_credential_modes(connector))
+
+    def _has(*keys: str) -> bool:
+        return any(spec.get(k) not in (None, "") for k in keys)
+
+    if "env" in modes and _has("ak_env", "sk_env", "token_env"):
         return "env"
-    if spec.get("profile"):
+    if "ak_env" in modes and _has("access_key_id_env", "access_key_secret_env"):
+        return "ak_env"
+    if "profile" in modes and _has("profile"):
         return "profile"
-    if spec.get("credentials_file"):
+    if "ini" in modes and _has("credentials_file"):
         return "ini"
+    if "ak" in modes and _has("access_key_id", "access_key_secret"):
+        return "ak"
+    if "api_key_env" in modes and _has("api_key_env"):
+        return "api_key_env"
+    if "api_key" in modes and _has("api_key"):
+        return "api_key"
+    if "token_env" in modes and _has("token_env"):
+        return "token_env"
+    if "token" in modes and _has("token"):
+        return "token"
     return "none"
 
 
@@ -315,6 +359,12 @@ def upsert_account(cfg: Config, name: Any, payload: Any) -> Dict[str, Any]:
         )
     if mode not in ACCOUNT_MODES:
         raise SettingsError(f"不支持的凭证方式：{mode}")
+    allowed_modes = set(_connector_credential_modes(connector)) | {"none"}
+    if mode not in allowed_modes:
+        raise SettingsError(
+            f"连接器 '{connector}' 不支持凭证方式：{mode}"
+            f"（可选：{', '.join(sorted(allowed_modes - {'none'})) or 'none'}）"
+        )
 
     spec: Dict[str, Any] = {"connector": connector}
     desc = _as_text(payload.get("description"), "备注说明", 200, allow_empty=True)
@@ -331,77 +381,123 @@ def upsert_account(cfg: Config, name: Any, payload: Any) -> Dict[str, Any]:
             raise SettingsError("接入点需以 http:// 或 https:// 开头")
         spec["endpoint"] = endpoint
 
-    if connector == "aliyun_bailian":
-        if mode == "env":
-            spec["ak_env"] = (
-                _as_text(payload.get("ak_env"), "AK 环境变量名", 128, allow_empty=True)
-                or DEFAULT_AK_ENV
+    # 按凭证模式写入对应字段——所有连接器共用同一套元数据驱动的处理逻辑，
+    # 不再有 ``if connector == "aliyun_bailian"`` 之类的硬编码特判。
+    if mode == "env":
+        spec["ak_env"] = (
+            _as_text(payload.get("ak_env"), "AK 环境变量名", 128, allow_empty=True)
+            or DEFAULT_AK_ENV
+        )
+        spec["sk_env"] = (
+            _as_text(payload.get("sk_env"), "SK 环境变量名", 128, allow_empty=True)
+            or DEFAULT_SK_ENV
+        )
+        token_env = _as_text(
+            payload.get("token_env"), "STS Token 环境变量名", 128, allow_empty=True
+        )
+        if token_env:
+            spec["token_env"] = token_env
+    elif mode == "ak_env":
+        ak_id_env = _as_text(
+            payload.get("access_key_id_env"), "AccessKey ID 环境变量名", 128, allow_empty=True
+        )
+        ak_secret_env = _as_text(
+            payload.get("access_key_secret_env"),
+            "AccessKey Secret 环境变量名",
+            128,
+            allow_empty=True,
+        )
+        if not ak_id_env:
+            ak_id_env = str(old.get("access_key_id_env") or "")
+        if not ak_secret_env:
+            ak_secret_env = str(old.get("access_key_secret_env") or "")
+        if not ak_id_env or not ak_secret_env:
+            raise SettingsError(
+                "AK 环境变量模式需要填写 access_key_id_env 和 access_key_secret_env"
             )
-            spec["sk_env"] = (
-                _as_text(payload.get("sk_env"), "SK 环境变量名", 128, allow_empty=True)
-                or DEFAULT_SK_ENV
-            )
-            token_env = _as_text(
-                payload.get("token_env"), "STS Token 环境变量名", 128, allow_empty=True
-            )
-            if token_env:
-                spec["token_env"] = token_env
-        elif mode == "ak":
-            ak_id = _keep_or_new(payload.get("access_key_id"), old.get("access_key_id"))
-            ak_secret = _keep_or_new(
-                payload.get("access_key_secret"), old.get("access_key_secret")
-            )
-            token = _keep_or_new(payload.get("security_token"), old.get("security_token"))
-            if not ak_id or not ak_secret:
-                raise SettingsError("AK 模式需要填写 AccessKey ID 和 AccessKey Secret")
-            spec["access_key_id"] = ak_id
-            spec["access_key_secret"] = ak_secret
-            if token:
-                spec["security_token"] = token
-        elif mode == "profile":
-            profile = _as_text(payload.get("profile"), "profile 名称", 128)
-            spec["profile"] = profile
-            cfg_file = _as_text(
-                payload.get("aliyun_config_file"), "aliyun 配置文件路径", 512, allow_empty=True
-            )
-            if cfg_file:
-                spec["aliyun_config_file"] = cfg_file
-        elif mode == "ini":
-            cred_file = _as_text(
-                payload.get("credentials_file"), "credentials.ini 路径", 512
-            )
-            spec["credentials_file"] = cred_file
-            pname = _as_text(
-                payload.get("profile_name"), "profile 段名", 128, allow_empty=True
-            )
-            if pname:
-                spec["profile_name"] = pname
-        # 保留旧账号里手工写的连接器专属字段（如 filters）
-        for key, value in old.items():
-            if key in ("connector", "description", "region", "endpoint"):
-                continue
-            if key not in spec and not _is_credential_field(key):
-                spec[key] = value
-    else:
-        # 通用连接器：透传非元字段，敏感字段按掩码保留旧值
-        touched = set()
-        for key, value in payload.items():
-            if key in RESERVED_ACCOUNT_KEYS:
-                continue
-            if key in ("description", "region", "endpoint"):
-                continue
-            touched.add(key)
-            if _is_secret_key(key):
-                kept = _keep_or_new(value, old.get(key))
-                if kept not in (None, ""):
-                    spec[key] = kept
-            elif value not in (None, ""):
-                spec[key] = value
-        for key, value in old.items():
-            if key in touched:
-                continue
-            if key not in spec and key not in ("connector", "description", "region", "endpoint"):
-                spec[key] = value
+        spec["access_key_id_env"] = ak_id_env
+        spec["access_key_secret_env"] = ak_secret_env
+        token_env = _as_text(
+            payload.get("session_token_env"),
+            "Session Token 环境变量名",
+            128,
+            allow_empty=True,
+        )
+        if token_env:
+            spec["session_token_env"] = token_env
+    elif mode == "ak":
+        ak_id = _keep_or_new(payload.get("access_key_id"), old.get("access_key_id"))
+        ak_secret = _keep_or_new(
+            payload.get("access_key_secret"), old.get("access_key_secret")
+        )
+        token = _keep_or_new(payload.get("security_token"), old.get("security_token"))
+        if not ak_id or not ak_secret:
+            raise SettingsError("AK 模式需要填写 AccessKey ID 和 AccessKey Secret")
+        spec["access_key_id"] = ak_id
+        spec["access_key_secret"] = ak_secret
+        if token:
+            spec["security_token"] = token
+    elif mode == "profile":
+        profile = _as_text(payload.get("profile"), "profile 名称", 128)
+        spec["profile"] = profile
+        cfg_file = _as_text(
+            payload.get("aliyun_config_file"), "aliyun 配置文件路径", 512, allow_empty=True
+        )
+        if cfg_file:
+            spec["aliyun_config_file"] = cfg_file
+    elif mode == "ini":
+        cred_file = _as_text(
+            payload.get("credentials_file"), "credentials.ini 路径", 512
+        )
+        spec["credentials_file"] = cred_file
+        pname = _as_text(
+            payload.get("profile_name"), "profile 段名", 128, allow_empty=True
+        )
+        if pname:
+            spec["profile_name"] = pname
+    elif mode in ("api_key", "api_key_env"):
+        api_key_env = _as_text(
+            payload.get("api_key_env"), "API Key 环境变量名", 128, allow_empty=True
+        )
+        # 环境变量模式不继承旧的明文密钥（避免切换到 env 后仍残留明文）。
+        old_api_key = old.get("api_key") if mode == "api_key" else None
+        api_key = _keep_or_new(payload.get("api_key"), old_api_key)
+        if not api_key_env and not api_key:
+            raise SettingsError("API Key 模式需要填写 api_key_env 或 api_key")
+        if api_key_env:
+            spec["api_key_env"] = api_key_env
+        if api_key:
+            spec["api_key"] = api_key
+    elif mode in ("token", "token_env"):
+        token_env = _as_text(
+            payload.get("token_env"), "Token 环境变量名", 128, allow_empty=True
+        )
+        # 环境变量模式不继承旧的明文 token。
+        old_token = old.get("token") if mode == "token" else None
+        token = _keep_or_new(payload.get("token"), old_token)
+        if not token_env and not token:
+            raise SettingsError("Token 模式需要填写 token_env 或 token")
+        if token_env:
+            spec["token_env"] = token_env
+        if token:
+            spec["token"] = token
+
+    # 透传连接器专属的非凭证字段（organization_id / statement_file / metrics ...）
+    for key, value in payload.items():
+        if key in RESERVED_ACCOUNT_KEYS or key in ("description", "region", "endpoint"):
+            continue
+        if _is_credential_field(key):
+            continue
+        if value not in (None, ""):
+            spec[key] = value
+    # 保留旧账号里手工写的连接器专属字段（不覆盖刚写入的）
+    for key, value in old.items():
+        if key in ("connector", "description", "region", "endpoint"):
+            continue
+        if key in spec:
+            continue
+        if not _is_credential_field(key):
+            spec[key] = value
 
     data["accounts"][name] = spec
     if not data.get("default") and data["accounts"]:
@@ -703,6 +799,10 @@ def get_settings(cfg: Config) -> Dict[str, Any]:
             "default_region": DEFAULTS.get("region") or "cn-beijing",
             "default_ak_env": DEFAULT_AK_ENV,
             "default_sk_env": DEFAULT_SK_ENV,
+            # 连接器 -> 可用凭证模式（前端据此渲染凭证方式下拉框，避免硬编码）
+            "connector_credential_modes": {
+                name: _connector_credential_modes(name) for name in list_connectors()
+            },
         },
     }
 

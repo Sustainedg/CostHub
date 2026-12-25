@@ -226,6 +226,10 @@ COSTHUB_GRANULARITY  COSTHUB_BASE_CURRENCY
 - 除凭证与元字段外的任意连接器专属配置（如 OpenAI 的 `source`、`timeout`）都会透传给
   连接器的 `options`，也可以放在账号配置的 `options` 对象里，不再依赖共享白名单。
 - 账号里出现 `access_key_id` 不会被误判成某个平台，凭证始终由 `connector` 指定的插件解析。
+- 看板「系统设置」按连接器声明的 `credential_modes` 渲染凭证方式，不再对百炼写死：
+  百炼保留 `env`（`ak_env`/`sk_env`）/ `profile` / `ini` / `ak` 四种；AWS、火山、
+  腾讯云等 AK/SK 厂商用 `ak_env`（`access_key_id_env` + `access_key_secret_env`）或 `ak`；
+  API Key 类用 `api_key_env` / `api_key`。
 
 ---
 
@@ -300,6 +304,11 @@ class MyVendorConnector(BaseConnector):
     default_category = "cloud_infra"
     credential_fields = ["api_key"]
     default_api_key_env = "MY_VENDOR_API_KEY"
+    # 多厂商语义声明（Phase 2）：
+    txn_scope = "account"       # 交易号是否只在账号内唯一（文件型/SaaS 用 account）
+    full_snapshot = True        # 是否按窗口返回全量快照（重采后旧行会被 superseded）
+    dimension_mapping = {"PROJECT": "project", "REGION": "region"}
+    credential_modes = ["ak_env", "ak"]   # 设置页据此渲染凭证方式（无需改前端）
 
     def collect(self, start, end, granularity="DAY", dimensions=None):
         for row in self._fetch(start, end):
@@ -343,6 +352,25 @@ class MyVendorConnector(BaseConnector):
 没有交易编号时，业务字段哈希里**包含币种**：同一个周期、同一个条目如果分别以 CNY 和
 USD 上报，它们是两笔不同的消费，不能因为业务字段相同就互相覆盖。
 
+### 事实类型分诊（cost / usage / balance）
+
+连接器用 `RawRecord.kind` 标明事实类型，标准化层按类型路由，**不再把所有东西都塞进
+`expenses`**：
+
+| kind | 产出 | 落库表 | 说明 |
+|---|---|---|---|
+| `cost` | `Expense` | `expenses` | 费用主表，参与汇总 / 对账 / 异常 / 出口 |
+| `usage` | `UsageFact` | `usage_facts` | token / 请求数等用量，不产生 0 元费用、不触发对账误报 |
+| `balance` | `BalanceSnapshot` | `balance_snapshots` | 账户余额快照，不是花费 |
+
+`Normalizer.normalize_batch()` 一次分诊三类；`ExpenseHub.collect()` / `import_records()`
+都走它。`RawRecord.feed` 用来区分同一连接器下的取数流，参与接入点 `source_id`
+（`connector:account[:feed]`）。
+
+`Expense` 新增两个 Phase 2 字段：`source_id`（接入点）与 `attributes`（按连接器
+`dimension_mapping` 映射出的 `api_key` / `model` / `service` / `region` 等规范属性，
+业务账本优先读它）。
+
 ### 汇率
 
 默认汇率表在 `costhub/normalization/currency.py`（`DEFAULT_RATES_TO_CNY`），
@@ -380,6 +408,18 @@ SQLite（WAL 模式），`expenses` 表上有 `UNIQUE(dedup_key)`，写入用
 - 重复采集同一批数据 → 行数不变，只更新金额（出账延迟导致的修正会自动覆盖）；
 - 出账延迟、退款、重算造成的金额变化 → 覆盖写，不会多出一条。
 
+`expenses` 还带接入点与账本列：`source_id`、`attributes`、`ledger_status`
+（`active` / `superseded`）、`first_run_id` / `last_run_id`。查询默认只取
+`ledger_status='active'`；审计排查可显式 `include_superseded=True`。
+
+**全量快照替换**：连接器声明 `full_snapshot=True`（百炼 / AWS 等按窗口返回全量快照的
+平台）时，同一 `source_id + 粒度 + [start,end]` 窗口内、本次运行没再出现的旧活跃行会被
+标成 `superseded`（软删，不物理删除）。厂商重算或 TopN 变化后旧行自动退场，
+不再需要任何平台专用清理逻辑。
+
+事实分表：用量进 `usage_facts`、余额进 `balance_snapshots`，各自 `UNIQUE(dedup_key)`，
+重复采集同样幂等覆盖。
+
 ### 核对（reconcile）
 
 在**同一个** `(source, account, period, granularity)` 内：
@@ -395,6 +435,10 @@ SQLite（WAL 模式），`expenses` 表上有 `UNIQUE(dedup_key)`，写入用
 **DAY 和 MONTH 是两套独立数据，核对时绝不混在一起比。** 这正是老版本 double count 的根源。
 
 结果会持久化到 `reconciliations` 表，`collect()` 和 `import_records()` 两条路径都会写。
+
+核对与异常检测在落库与快照替换之后，按本批受影响的 `(source_id, account, period,
+granularity)` **从库里读取活跃行重算**，而不是只看本批记录。这样「合计和明细分两次采」
+不会再误报 `missing_total`，尖峰检测也能看到历史样本。
 
 ### 异常检测（anomaly）
 
@@ -512,7 +556,7 @@ python -m costhub serve --host 127.0.0.1 --port 8000
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/health` | 健康检查 + 库路径 + 最后采集时间 |
-| GET | `/api/meta` | 元数据：账号、连接器（含 `capabilities` / `default_options` / `credential_fields`）、业务出口、供应商、分类、维度、日期范围、`default_granularity` |
+| GET | `/api/meta` | 元数据：账号、连接器（含 `capabilities` / `default_options` / `credential_fields` / `credential_modes` / `txn_scope` / `full_snapshot` / `dimension_mapping`）、业务出口、供应商、分类、维度、日期范围、`default_granularity` |
 | GET | `/api/summary` | 汇总：KPI + 趋势 + 按供应商/账号/分类拆分（`granularity` = 「想要」语义） |
 | GET | `/api/records` | 明细分页：`limit` / `offset` + 各种筛选（`granularity` = 硬过滤）；默认隐藏金额为 0 的行，可用 `exclude_zero=false` 关闭；行里带 `channel` / `api_key` / `maas_type` / `name` / `granularity_name` / `period_label` |
 | GET | `/api/export` | 导出 CSV（业务视角 9 列：渠道/账号/Key/业务类型/名称/数据口径/日期/金额/税）或 JSONL（`granularity` = 硬过滤） |
@@ -600,6 +644,10 @@ python -m costhub migrate
 
 字段映射：`dimension == 'TOTAL'` 的伪合计行 → `record_type='total'`；其余 → `record_type='detail'`。
 老库的 `amount` 按 `currency` 折算成 `amount_base`，并补齐 `dedup_key`。
+
+表结构升级由 `costhub/hub/migrations.py` 的 `schema_version` 管理：打开库时会幂等应用
+缺失的迁移（v1 基础结构、v2 事实分表 + 接入点/快照列）。空库初始化、旧库升级、重复执行
+都安全；没有需要保留的历史账单时也可以直接删库重建。
 
 其它改名：
 

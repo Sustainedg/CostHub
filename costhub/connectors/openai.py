@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from ..core.errors import ConnectorError
-from ..core.models import RECORD_TYPE_DETAIL, RawRecord
+from ..core.models import FACT_KIND_USAGE, RECORD_TYPE_DETAIL, RawRecord
 from ..core.redact import redact_text
 from . import _http
 from ._http import request_json
@@ -328,6 +328,7 @@ def parse_usage_response(
                     unit="tokens",
                     granularity=granularity,
                     record_type=RECORD_TYPE_DETAIL,
+                    kind=FACT_KIND_USAGE,
                     dimensions=dims,
                     raw={"bucket_start_time": bucket.get("start_time"),
                          "bucket_end_time": bucket.get("end_time"),
@@ -357,6 +358,17 @@ class OpenAIConnector(BaseConnector):
         "timeout": DEFAULT_TIMEOUT,
     }
     credential_fields = ["api_key", "organization_id"]
+    txn_scope = "global"
+    full_snapshot = False
+    dimension_mapping = {
+        "MODEL": "model",
+        "PROJECT_ID": "project",
+        "API_KEY_ID": "api_key",
+    }
+    credential_modes = [
+        {"mode": "api_key_env", "label": "环境变量（api_key_env）"},
+        {"mode": "api_key", "label": "直接填写 API Key（不推荐）"},
+    ]
     capabilities = {
         "granularities": ["DAY", "MONTH"],
         "emits_total": False,

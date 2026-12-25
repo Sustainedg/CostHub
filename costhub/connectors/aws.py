@@ -384,6 +384,18 @@ class AWSConnector(BaseConnector):
     default_options = {"region": DEFAULT_REGION, "timeout": DEFAULT_TIMEOUT}
     default_dimensions = ["SERVICE"]
     credential_fields = ["access_key_id", "access_key_secret", "session_token"]
+    txn_scope = "account"
+    full_snapshot = True
+    dimension_mapping = {
+        "SERVICE": "service",
+        "REGION": "region",
+        "INSTANCE_TYPE": "instance",
+        "USAGE_TYPE": "sku",
+    }
+    credential_modes = [
+        {"mode": "ak_env", "label": "环境变量（access_key_id_env / access_key_secret_env）"},
+        {"mode": "ak", "label": "直接填写 AccessKey（不推荐）"},
+    ]
     capabilities = {
         "granularities": ["DAY", "MONTH"],
         "emits_total": False,

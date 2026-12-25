@@ -62,6 +62,10 @@
 |---|---|---|
 | `RawRecord` | L1 出口 / L2 入口 | 厂商原样数据。`raw` 字段留全量原始响应。 |
 | `Expense` | L2 出口 / L3 入口 / L4 入口 | 统一口径数据。全系统唯一的数据形状。 |
+| `UsageFact` | L2 出口 / L3 入口 | 用量事实（token / 请求数），落 `usage_facts`，不进费用主表。 |
+| `BalanceSnapshot` | L2 出口 / L3 入口 | 余额快照，落 `balance_snapshots`，不是花费。 |
+
+`RawRecord.kind`（`cost` / `usage` / `balance`）决定 `Normalizer.normalize_batch()` 的分诊去向。
 
 `Expense` 的关键字段：
 
@@ -88,11 +92,18 @@ quantity / unit
 dimensions       厂商维度字典（原样保留）
 flags            标准化过程中的标记（金额缺失、交易编号合成……）
 raw              原始响应
+source_id        接入点：connector:account[:feed]（多账号 / 多取数流零撞键）
+attributes       规范属性（api_key / model / service / region …），业务账本优先读它
+ledger_status    active（参与统计）| superseded（被全量快照替换的旧行）
+first_run_id     首次入库的采集批次
+last_run_id      最近一次触及的采集批次
 ```
 
 `Expense` 还提供业务视角的派生字段（`expense_business_fields()` / `ledger_rows()`）：
 `channel`（渠道展示名）、`api_key`、`maas_type`、`name`、`granularity_name`（日数据/月数据）、
 `period_label`（如「2026-12（整月汇总，截止 2026-12-31）」），用于明细表与业务 CSV 账本。
+`api_key` / `maas_type`（取 `attributes.service`）/ `name`（取 `attributes.model/project`）
+优先读 `attributes`，缺失时回落到旧的 `dimensions` / `raw`。
 
 ---
 
@@ -103,16 +114,24 @@ raw              原始响应
 ```
 1. L1  连接器.collect(start, end, granularity, dimensions)
           └─► [RawRecord, RawRecord, ...]
-2. L2  Normalizer.normalize_many(raw_records)
-          └─► [Expense, Expense, ...]      换算 + 归一 + 生成 dedup_key
+2. L2  Normalizer.normalize_batch(raw_records)
+          ├─ kind=cost    ─► [Expense, ...]        换算 + 归一 + 生成 dedup_key
+          ├─ kind=usage   ─► [UsageFact, ...]      落 usage_facts（不进费用主表）
+          └─ kind=balance ─► [BalanceSnapshot, ...] 落 balance_snapshots
 3. L3  dedup_expenses(expenses)           批内去重
 4. L3  classify_all(expenses, mark=True)   费用分类
 5. L3  upsert_expenses(conn, expenses)     幂等落库（UNIQUE(dedup_key) + ON CONFLICT DO UPDATE）
+5b. L3  upsert_usage_facts / upsert_balance_snapshots  事实分表幂等落库
+5c. L3  全量快照替换：full_snapshot 连接器把窗口内缺席的旧行标 superseded
 6. L3  reconcile_expenses(expenses)        对账 → _record_reconciliations() → reconciliations 表
 7. L3  detect_anomalies(expenses)         异常检测 → _record_anomalies() → anomalies 表
 8. L3  archive_raw_records / archive_expenses   账单归档（JSONL + archives 表）
 9. L3  金额合计（仅 record_type='detail'）
 ```
+
+第 6/7 步的 `expenses` 不是本批记录，而是按本批受影响的
+`(source_id, account, period, granularity)` **从库里读出的活跃行**——合计与明细
+分两次采也能正确核对，尖峰检测能看到历史样本。
 
 `ExpenseHub.import_records` 是同一套后半段流水线，只是把第 1 步换成「外部已经拿好的
 `RawRecord` 列表」——离线账单文件、测试都走这条路。两条路径都会写
@@ -267,6 +286,10 @@ transaction_id = connector + "-" + sha256(
 SaaS 固定订阅的交易编号额外带账号段：`saas-{应用}-{账号}-fixed-{周期}`，
 避免同一个订阅在多个账号下互相覆盖。
 
+连接器声明 `txn_scope="account"` 时（文件型 / SaaS / 局部 ID 厂商），L2 会把非空
+`transaction_id` 归一为 `"{account}:{原交易号}"`（原值仍保留在 `raw` 里）。这样两个
+账号各自导出的同名 `INV-001` 不会互相覆盖。全局唯一的交易号保持 `txn_scope="global"`。
+
 ### 3.5 对账
 
 在**同一个** `(source, account, period, granularity)` 内：
@@ -330,6 +353,10 @@ class BaseConnector:
     default_category: str          # 该平台默认费用分类
     credential_fields: list        # 凭证字段名（展示用，不含值）
     requires_credentials: bool
+    txn_scope: str                 # global | account（身份作用域）
+    full_snapshot: bool            # 是否按窗口返回全量快照（true 时旧行自动 superseded）
+    dimension_mapping: dict        # 厂商维度 -> 规范属性（api_key/model/service/region…）
+    credential_modes: list         # 设置页可用凭证模式（env/ak_env/ak/api_key_env…）
 
     @classmethod
     def resolve_credentials(cls, spec: dict, name: str = "") -> dict: ...
@@ -370,18 +397,26 @@ SQLite（WAL 模式），单文件，默认 `data/costhub.db`。
 
 | 表 | 用途 | 唯一键 |
 |---|---|---|
-| `expenses` | 标准化后的费用明细 | `UNIQUE(dedup_key)` |
+| `expenses` | 标准化后的费用明细（含 `source_id` / `attributes` / `ledger_status` / `first_run_id` / `last_run_id`） | `UNIQUE(dedup_key)` |
+| `usage_facts` | 用量事实（token / 请求数等），**不是费用** | `UNIQUE(dedup_key)` |
+| `balance_snapshots` | 账户余额快照，**不是费用** | `UNIQUE(dedup_key)` |
 | `collect_runs` | 采集日志 | 无 |
 | `bill_archives` | 账单归档清单 | `UNIQUE(source, account, period, granularity, kind)` |
 | `reconciliations` | 对账结果 | `UNIQUE(source, account, period, granularity)` |
 | `anomalies` | 异常检测结果 | 无（按 `dedup_key + kind` 覆盖写） |
 | `users` | 管理员账户（PBKDF2-HMAC-SHA256 散列 + 盐） | `username` 唯一 |
 | `auth_sessions` | 登录会话（只存 token 的 SHA-256 摘要） | `token_hash` 主键 |
+| `schema_version` | 结构版本（v1 基础结构、v2 事实分表与快照列） | `version` 主键 |
 
 写库统一走 `INSERT ... ON CONFLICT(dedup_key) DO UPDATE`，所以：
 
 - 重复采集 → 行数不变，金额更新（出账延迟 / 退款 / 重算自动修正）；
 - 不会因为多采几次而膨胀。
+
+所有查询默认只统计 `ledger_status='active'` 的行；`superseded` 旧行只在
+`include_superseded=True` 的审计查询里出现。全量快照连接器（`full_snapshot=True`）
+在同一 `source_id + 粒度 + [start,end]` 窗口重采时，会把本次没有出现的旧活跃行标成
+`superseded`（软删），替代了旧的平台专用硬删除清理。
 
 归档文件按 `来源/账号/日期` 分桶写成 JSON，文件名带粒度
 `<period>.<granularity>.<kind>.json`，放在 `archive_dir`，一份原始（`raw`）、
@@ -457,7 +492,13 @@ python -m costhub migrate
 
 ### 7.1 库结构版本
 
-`expenses` 表用 `CREATE TABLE IF NOT EXISTS` 直接建出，**不做版本化升级**——
-本项目目前没有需要保留的历史数据，旧结构直接删库重建即可（账单随时可重新采集）。
-因此库里没有 `dedup_key_aliases` 之类的迁移辅助表，业务出口的 sidecar 状态
-（`*.state.json`）也不需要改写旧键。
+结构升级统一由 `costhub/hub/migrations.py` 的 `schema_version` 与有序 `MIGRATIONS`
+管理，`hub.db.init_db()` 打开库时幂等应用：
+
+| 版本 | 内容 |
+|---|---|
+| v1 | 基础结构：`expenses` / `collect_runs` / `bill_archives` / `reconciliations` / `anomalies` / `users` / `auth_sessions`，并补齐旧库缺列与归档唯一索引 |
+| v2 | 事实分表 `usage_facts` / `balance_snapshots`；`expenses` 增加 `source_id` / `attributes` / `ledger_status` / `first_run_id` / `last_run_id` 与索引 `idx_expenses_source_status` |
+
+空库初始化、从 v1 升级、重复执行都已覆盖（`tests/test_phase2.py`）。本项目不保留历史
+账单数据，若需要可直接删库重建；业务出口 sidecar（`*.state.json`）不改写旧键。

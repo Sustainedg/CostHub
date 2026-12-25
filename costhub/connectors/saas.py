@@ -415,6 +415,10 @@ class SaaSConnector(BaseConnector):
     supports_dimensions = False
     requires_credentials = False
     credential_fields = []
+    txn_scope = "account"
+    full_snapshot = False
+    dimension_mapping = {"SAAS_APP": "service"}
+    credential_modes = [{"mode": "none", "label": "无需凭证（本地账单文件）"}]
     capabilities = {
         "granularities": ["DAY", "MONTH"],
         "emits_total": False,

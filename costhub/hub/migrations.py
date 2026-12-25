@@ -234,12 +234,95 @@ def _migrate_v1(conn: sqlite3.Connection) -> None:
     _ensure_archive_index(conn)
 
 
+#: Phase 2：事实类型分表（用量 / 余额），与费用主表解耦。
+FACT_TABLES = """
+CREATE TABLE IF NOT EXISTS usage_facts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    vendor TEXT NOT NULL,
+    account TEXT NOT NULL DEFAULT '',
+    occurred_at TEXT NOT NULL,
+    period TEXT NOT NULL,
+    granularity TEXT NOT NULL DEFAULT 'DAY',
+    metric TEXT NOT NULL DEFAULT 'usage',
+    item TEXT NOT NULL DEFAULT '',
+    quantity REAL,
+    unit TEXT NOT NULL DEFAULT '',
+    dimensions TEXT NOT NULL DEFAULT '{}',
+    attributes TEXT NOT NULL DEFAULT '{}',
+    dedup_key TEXT NOT NULL UNIQUE,
+    raw TEXT NOT NULL DEFAULT '{}',
+    ingested_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS balance_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    vendor TEXT NOT NULL,
+    account TEXT NOT NULL DEFAULT '',
+    as_of TEXT NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'CNY',
+    balance REAL NOT NULL DEFAULT 0,
+    dedup_key TEXT NOT NULL UNIQUE,
+    raw TEXT NOT NULL DEFAULT '{}',
+    ingested_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_usage_source_period
+    ON usage_facts(source_id, period, granularity);
+CREATE INDEX IF NOT EXISTS idx_balance_source_asof
+    ON balance_snapshots(source_id, as_of);
+"""
+
+#: Phase 2：费用主表新增的接入点 / 属性 / 快照账本列。
+EXPENSE_V2_COLUMNS: Dict[str, str] = {
+    "source_id": "ALTER TABLE expenses ADD COLUMN source_id TEXT NOT NULL DEFAULT ''",
+    "attributes": "ALTER TABLE expenses ADD COLUMN attributes TEXT NOT NULL DEFAULT '{}'",
+    "ledger_status": (
+        "ALTER TABLE expenses ADD COLUMN ledger_status TEXT NOT NULL DEFAULT 'active'"
+    ),
+    "first_run_id": "ALTER TABLE expenses ADD COLUMN first_run_id INTEGER",
+    "last_run_id": "ALTER TABLE expenses ADD COLUMN last_run_id INTEGER",
+}
+
+
+def _migrate_v2(conn: sqlite3.Connection) -> None:
+    """v2：事实类型分表 + 费用主表的接入点 / 属性 / 快照账本列。
+
+    幂等：列用 ``PRAGMA`` 判断后再 ``ALTER``，表与索引用 ``IF NOT EXISTS``，
+    因此空库初始化、v1 旧库升级与重复执行都安全。
+    """
+    exists = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='expenses'"
+    ).fetchone()
+    if exists is not None:
+        existing = {
+            str(row[1]) for row in conn.execute("PRAGMA table_info(expenses)")
+        }
+        for name, ddl in EXPENSE_V2_COLUMNS.items():
+            if name not in existing:
+                conn.execute(ddl)
+    conn.executescript(FACT_TABLES)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_expenses_source_status"
+        " ON expenses(source_id, ledger_status, granularity, period)"
+    )
+
+
 #: 有序迁移列表：``(版本, 说明, 迁移函数)``。版本必须单调递增。
 MIGRATIONS: List[Tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (
         1,
         "基础表结构（费用、采集日志、账单归档、对账、异常、认证）",
         _migrate_v1,
+    ),
+    (
+        2,
+        "多厂商事实类型分表（usage_facts / balance_snapshots）与接入点、快照账本列",
+        _migrate_v2,
     ),
 ]
 
@@ -294,6 +377,8 @@ def apply_migrations(conn: sqlite3.Connection) -> int:
 __all__ = [
     "SCHEMA",
     "COLUMN_UPGRADES",
+    "FACT_TABLES",
+    "EXPENSE_V2_COLUMNS",
     "MIGRATIONS",
     "apply_migrations",
     "current_version",

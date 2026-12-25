@@ -372,6 +372,7 @@
                 <span class="field__label">凭证方式</span>
                 <select class="field__control" id="acc-mode">
                   <option value="env">环境变量（推荐）</option>
+                  <option value="ak_env">AccessKey 环境变量</option>
                   <option value="ak">直接填写 AccessKey（不推荐）</option>
                   <option value="profile">aliyun CLI profile</option>
                   <option value="ini">credentials.ini 文件</option>
@@ -395,6 +396,21 @@
                 <input class="field__control" id="acc-token-env" placeholder="ALIBABA_CLOUD_SECURITY_TOKEN">
               </label>
               <p class="settings-form__hint">环境变量需存在于启动服务的进程环境中（由部署方 / 面板服务 env 注入）。</p>
+            </div>
+            <div class="form-grid" id="acc-mode-ak-env" hidden>
+              <label class="field">
+                <span class="field__label">AccessKey ID 环境变量名</span>
+                <input class="field__control" id="acc-ak-id-env" placeholder="AWS_ACCESS_KEY_ID">
+              </label>
+              <label class="field">
+                <span class="field__label">AccessKey Secret 环境变量名</span>
+                <input class="field__control" id="acc-ak-secret-env" placeholder="AWS_SECRET_ACCESS_KEY">
+              </label>
+              <label class="field">
+                <span class="field__label">Session Token 环境变量名（可选）</span>
+                <input class="field__control" id="acc-session-token-env" placeholder="AWS_SESSION_TOKEN">
+              </label>
+              <p class="settings-form__hint">环境变量需存在于启动服务的进程环境中；未显式指定时按连接器默认名提示。</p>
             </div>
             <div class="form-grid" id="acc-mode-ak" hidden>
               <label class="field">

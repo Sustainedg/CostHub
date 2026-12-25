@@ -2163,6 +2163,7 @@ class TestKeyDetailDimension(unittest.TestCase):
                     name = "aliyun_bailian"
                     account = "prod"
                     warnings = []
+                    full_snapshot = True
 
                     def requested_dimensions(self, dims=None):
                         return ["API_KEY_DETAIL"]

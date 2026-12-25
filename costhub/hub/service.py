@@ -35,6 +35,7 @@ from ..normalization.pipeline import Normalizer
 from ..normalization.rules import NormalizationRules
 from .db import (
     count_expenses,
+    finish_run,
     list_anomalies,
     list_archives,
     list_reconciliations,
@@ -42,6 +43,7 @@ from .db import (
     open_db,
     record_anomaly,
     record_reconciliation,
+    update_run,
 )
 from .pipeline import IngestPipeline, RunContext, make_source_id
 from .query import by_period as query_by_period
@@ -79,6 +81,12 @@ class CollectResult:
         self.granularity: str = "DAY"
         self.raw_count: int = 0
         self.expense_count: int = 0
+        self.usage_count: int = 0
+        self.balance_count: int = 0
+        self.usage_inserted: int = 0
+        self.usage_updated: int = 0
+        self.balance_inserted: int = 0
+        self.balance_updated: int = 0
         self.duplicates: int = 0
         self.classified: int = 0
         self.inserted: int = 0
@@ -107,6 +115,12 @@ class CollectResult:
             "granularity": self.granularity,
             "raw_count": self.raw_count,
             "expense_count": self.expense_count,
+            "usage_count": self.usage_count,
+            "balance_count": self.balance_count,
+            "usage_inserted": self.usage_inserted,
+            "usage_updated": self.usage_updated,
+            "balance_inserted": self.balance_inserted,
+            "balance_updated": self.balance_updated,
             "duplicates": self.duplicates,
             "classified": self.classified,
             "inserted": self.inserted,
@@ -215,28 +229,47 @@ class ExpenseHub:
         result.account = account or getattr(conn_obj, "account", "")
         source_id = make_source_id(result.connector, result.account)
 
+        # 采集批次尽早开始：先落一条 running 记录，连接器失败时改写成 failed，
+        # 这样费用写入的 first_run_id / last_run_id 有稳定的 run_id 可用。
+        run_id = log_run(
+            self.conn,
+            connector=result.connector,
+            account=result.account,
+            start_date=start,
+            end_date=end,
+            granularity=result.granularity,
+            status="running",
+            message="",
+            source_id=source_id,
+        )
+
         try:
             raw_records = self._collect_raw(
                 conn_obj, start, end, result.granularity, dimensions
             )
         except Exception as e:  # noqa: BLE001 - 采集失败要先留痕再原样上抛
-            # 采集失败也要留痕：先写 error 批次，再把原异常抛给调用方。
+            # 采集失败也要留痕：把同一个批次改写成 failed，再把原异常抛给调用方。
             message = redact_text(str(e))
-            log_run(
+            finish_run(
                 self.conn,
-                connector=result.connector,
-                account=result.account,
-                start_date=start,
-                end_date=end,
-                granularity=result.granularity,
+                run_id,
                 status="failed",
                 message=message,
                 error=message,
                 duration_ms=int((time.time() - t0) * 1000),
-                source_id=source_id,
             )
             raise
         raw_records = list(raw_records or [])
+
+        # 连接器可能按 feed 区分取数流；从原始记录里取首个非空 feed 修正接入点。
+        feed = ""
+        for r in raw_records:
+            if getattr(r, "feed", ""):
+                feed = str(r.feed)
+                break
+        if feed:
+            source_id = make_source_id(result.connector, result.account, feed)
+            update_run(self.conn, run_id, source_id=source_id, feed=feed)
         result.raw_count = len(raw_records)
         try:
             used_dims = normalize_dimensions(
@@ -259,6 +292,8 @@ class ExpenseHub:
 
         # ---- 2~9. 第二/三层：标准化、去重、分类、落库、核对、异常、归档 ----
         ctx = RunContext(
+            run_id=run_id,
+            connector_obj=conn_obj,
             connector=result.connector,
             source_id=source_id,
             account=result.account,
@@ -270,6 +305,7 @@ class ExpenseHub:
             errors=result.errors,
             result=result,
             archive=bool(archive),
+            feed=feed,
             used_dimensions=used_dims,
             started_monotonic=t0,
         )

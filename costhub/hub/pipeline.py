@@ -17,10 +17,11 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from ..core.models import (
-    KEY_DETAIL_DIMENSION,
-    LEGACY_DETAIL_DIMENSIONS,
+    BalanceSnapshot,
     Expense,
     RawRecord,
+    UsageFact,
+    make_source_id,
 )
 from ..core.redact import redact_text
 from .anomaly import detect as detect_anomalies
@@ -32,20 +33,17 @@ from .archive import (
 )
 from .classify import classify_all
 from .db import (
-    delete_expenses_by_dimension_keys,
+    fetch_active_expenses_for_buckets,
     finish_run,
     log_run,
+    supersede_snapshot_rows,
+    upsert_balance_snapshots,
     upsert_expenses,
+    upsert_usage_facts,
 )
 from .dedup import dedup_expenses
 from .reconcile import reconcile as reconcile_expenses
 from .reconcile import summarize as summarize_reconciliation
-
-
-def make_source_id(connector: str, account: str = "", feed: str = "") -> str:
-    """接入点标识：``connector:account[:feed]``。"""
-    base = f"{connector or ''}:{account or ''}"
-    return f"{base}:{feed}" if feed else base
 
 
 @dataclass
@@ -64,9 +62,13 @@ class RunContext:
     granularity: str = "DAY"
     raw_records: List[RawRecord] = field(default_factory=list)
     expenses: List[Expense] = field(default_factory=list)
+    usage_facts: List[UsageFact] = field(default_factory=list)
+    balance_snapshots: List[BalanceSnapshot] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
     result: Any = None
+    #: 连接器实例（用于读取 full_snapshot 等能力；离线导入时可为空）
+    connector_obj: Any = None
     # ---- 以下为编排辅助字段（有默认值，不影响按位置构造） ----
     feed: str = ""
     archive: bool = True
@@ -94,6 +96,26 @@ class IngestPipeline:
         for msg in list(ctx.errors or []):
             if msg not in result.errors:
                 result.errors.append(msg)
+
+    @staticmethod
+    def _affected_buckets(expenses: List[Expense]) -> List[tuple]:
+        """本批费用受影响的 ``(source_id, account, period, granularity)`` 桶（去重）。"""
+        buckets = set()
+        for e in expenses or []:
+            buckets.add(
+                (e.source_id or "", e.account or "", e.period or "", (e.granularity or "DAY").upper())
+            )
+        return sorted(buckets)
+
+    def _clear_anomalies(self, expenses: List[Expense]) -> None:
+        """重算前清掉本批受影响 ``(source, account, period)`` 的旧异常，避免残留误报。"""
+        pairs = {(e.source or "", e.account or "", e.period or "") for e in expenses or []}
+        for source, account, period in pairs:
+            self.hub.conn.execute(
+                "DELETE FROM anomalies WHERE source=? AND account=? AND period=?",
+                (source, account, period),
+            )
+        self.hub.conn.commit()
 
     def run(self, ctx: RunContext, archive: Optional[bool] = None) -> Any:
         """执行完整流水线并返回 ``CollectResult``。
@@ -136,32 +158,54 @@ class IngestPipeline:
             )
 
         try:
-            # ---- 1. 标准化 ----
+            # ---- 1. 标准化（按事实类型分诊：cost / usage / balance）----
             raw_records = list(ctx.raw_records or [])
             for r in raw_records:
                 if not r.account and account:
                     r.account = account
-            expenses = self.hub.normalizer.normalize_many(
+            batch = self.hub.normalizer.normalize_batch(
                 raw_records, warnings=ctx.warnings
             )
+            expenses = batch.expenses
+            usage_facts = batch.usage_facts
+            balance_snapshots = batch.balance_snapshots
+            ctx.expenses = expenses
+            ctx.usage_facts = usage_facts
+            ctx.balance_snapshots = balance_snapshots
             result.raw_count = len(raw_records)
             result.expense_count = len(expenses)
-            ctx.expenses = expenses
+            result.usage_count = len(usage_facts)
+            result.balance_count = len(balance_snapshots)
             self._sync_messages(ctx, result)
 
-            # ---- 2. 批内去重 ----
+            # ---- 2. 批内去重（只针对费用；用量/余额按 dedup_key upsert）----
             expenses, dropped = dedup_expenses(expenses)
             result.duplicates = len(dropped)
             ctx.expenses = expenses
 
+            # ---- 2.5 事实分表落库（用量 / 余额，不进费用主表）----
+            if usage_facts:
+                uw = upsert_usage_facts(self.hub.conn, usage_facts)
+                result.usage_inserted = int(uw.get("inserted", 0))
+                result.usage_updated = int(uw.get("updated", 0))
+            if balance_snapshots:
+                bw = upsert_balance_snapshots(self.hub.conn, balance_snapshots)
+                result.balance_inserted = int(bw.get("inserted", 0))
+                result.balance_updated = int(bw.get("updated", 0))
+
             if not expenses:
                 duration = int((time.time() - t0) * 1000)
                 result.duration_ms = duration
+                has_facts = bool(usage_facts or balance_snapshots)
                 finish_run(
                     self.hub.conn,
                     ctx.run_id,
                     status="partial" if result.errors else "ok",
-                    message="没有采到任何记录",
+                    message=(
+                        "已写入用量/余额事实，无费用记录"
+                        if has_facts
+                        else "没有采到任何记录"
+                    ),
                     inserted=0,
                     updated=0,
                     skipped=0,
@@ -170,6 +214,14 @@ class IngestPipeline:
                 )
                 self._sync_messages(ctx, result)
                 return result
+
+            # 费用的接入点与账本批次：first_run_id 首次入库、last_run_id 每次刷新。
+            for exp in expenses:
+                if ctx.source_id and not exp.source_id:
+                    exp.source_id = ctx.source_id
+                if exp.first_run_id is None:
+                    exp.first_run_id = ctx.run_id
+                exp.last_run_id = ctx.run_id
 
             # ---- 3. 费用分类 ----
             classify_all(
@@ -184,17 +236,33 @@ class IngestPipeline:
             result.inserted = int(write.get("inserted", 0))
             result.updated = int(write.get("updated", 0))
             result.skipped = int(write.get("skipped", 0))
-            if KEY_DETAIL_DIMENSION in (ctx.used_dimensions or []):
-                result.cleaned = delete_expenses_by_dimension_keys(
+
+            # ---- 4.5 全量快照替换（任意平台重算后旧行自动 superseded）----
+            connector_obj = ctx.connector_obj
+            full_snapshot = bool(getattr(connector_obj, "full_snapshot", False))
+            # 有 warning（翻页截断 / 坏行跳过）时数据可能不完整，禁止据此软删旧行，
+            # 否则会把本次没采到的旧行误标 superseded。
+            if (
+                full_snapshot
+                and not result.errors
+                and not result.warnings
+                and ctx.start
+                and ctx.end
+            ):
+                result.cleaned = supersede_snapshot_rows(
                     self.hub.conn,
-                    LEGACY_DETAIL_DIMENSIONS,
-                    source=connector,
-                    account=account,
+                    ctx.source_id,
+                    result.granularity,
+                    ctx.start,
+                    ctx.end,
+                    ctx.run_id,
                 )
 
-            # ---- 5. 核对 ----
+            # ---- 5/6. 核对与异常：按受影响桶查库重算 ----
+            buckets = self._affected_buckets(expenses)
+            scope = fetch_active_expenses_for_buckets(self.hub.conn, buckets) or expenses
             recon = reconcile_expenses(
-                expenses,
+                scope,
                 tolerance=self.hub.reconcile_tolerance,
                 tolerance_ratio=self.hub.reconcile_tolerance_ratio,
             )
@@ -205,9 +273,9 @@ class IngestPipeline:
             result.reconcile_mismatch = recon_summary["mismatch"]
             result.reconcile_missing = recon_summary["missing_total"]
 
-            # ---- 6. 异常检测 ----
+            self._clear_anomalies(expenses)
             anomalies = detect_anomalies(
-                expenses,
+                scope,
                 spike_multiplier=self.hub.spike_multiplier,
                 spike_min_samples=self.hub.spike_min_samples,
             )

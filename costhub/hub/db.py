@@ -19,7 +19,14 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from ..core.errors import HubError
-from ..core.models import Expense, compute_dedup_key
+from ..core.models import (
+    LEDGER_STATUS_ACTIVE,
+    LEDGER_STATUS_SUPERSEDED,
+    BalanceSnapshot,
+    Expense,
+    UsageFact,
+    compute_dedup_key,
+)
 from ..core.redact import redact_text
 from .migrations import SCHEMA, apply_migrations
 
@@ -34,7 +41,22 @@ EXPENSE_COLUMNS = [
     "granularity", "record_type", "amount", "currency", "amount_base",
     "base_currency", "exchange_rate", "tax_amount", "pretax_amount",
     "fee_type", "category", "item", "quantity", "unit", "dimensions",
-    "dedup_key", "flags", "raw", "ingested_at", "updated_at",
+    "dedup_key", "flags", "raw", "ingested_at",
+    "source_id", "attributes", "ledger_status", "first_run_id", "last_run_id",
+    "updated_at",
+]
+
+#: 用量事实表列（不含 ``id`` / ``updated_at``，``to_row`` 与 ``upsert`` 按此顺序）。
+USAGE_FACT_COLUMNS = [
+    "source_id", "source", "vendor", "account", "occurred_at", "period",
+    "granularity", "metric", "item", "quantity", "unit", "dimensions",
+    "attributes", "dedup_key", "raw", "ingested_at", "updated_at",
+]
+
+#: 余额快照表列（不含 ``id``）。
+BALANCE_SNAPSHOT_COLUMNS = [
+    "source_id", "source", "vendor", "account", "as_of", "currency",
+    "balance", "dedup_key", "raw", "ingested_at",
 ]
 
 
@@ -105,11 +127,15 @@ def upsert_expenses(
         "pretax_amount=excluded.pretax_amount, fee_type=excluded.fee_type, "
         "category=excluded.category, item=excluded.item, quantity=excluded.quantity, "
         "unit=excluded.unit, dimensions=excluded.dimensions, "
-        "flags=excluded.flags, raw=excluded.raw, updated_at=excluded.updated_at"
+        "flags=excluded.flags, raw=excluded.raw, "
+        "source_id=excluded.source_id, attributes=excluded.attributes, "
+        "ledger_status=excluded.ledger_status, "
+        "first_run_id=COALESCE(expenses.first_run_id, excluded.first_run_id), "
+        "last_run_id=excluded.last_run_id, updated_at=excluded.updated_at"
     )
 
     for exp in expenses:
-        values = list(exp.to_row())          # 25 列，含 ingested_at
+        values = list(exp.to_row())          # 30 列，含 ingested_at
         values[24] = exp.ingested_at or now_ts
         values.append(now_ts)                # updated_at
         exists = conn.execute(
@@ -123,6 +149,145 @@ def upsert_expenses(
 
     conn.commit()
     return {"inserted": inserted, "updated": updated, "skipped": 0}
+
+
+def upsert_usage_facts(
+    conn: sqlite3.Connection, facts: Iterable[UsageFact]
+) -> Dict[str, int]:
+    """幂等写入用量事实（``UNIQUE(dedup_key)``）。返回 inserted/updated。"""
+    facts = list(facts or [])
+    if not facts:
+        return {"inserted": 0, "updated": 0}
+    now_ts = now()
+    placeholders = ",".join("?" for _ in USAGE_FACT_COLUMNS)
+    sql = (
+        f"INSERT INTO usage_facts ({','.join(USAGE_FACT_COLUMNS)}) VALUES ({placeholders}) "
+        "ON CONFLICT(dedup_key) DO UPDATE SET "
+        "source_id=excluded.source_id, source=excluded.source, vendor=excluded.vendor, "
+        "account=excluded.account, occurred_at=excluded.occurred_at, "
+        "period=excluded.period, granularity=excluded.granularity, "
+        "metric=excluded.metric, item=excluded.item, quantity=excluded.quantity, "
+        "unit=excluded.unit, dimensions=excluded.dimensions, "
+        "attributes=excluded.attributes, raw=excluded.raw, updated_at=excluded.updated_at"
+    )
+    inserted = updated = 0
+    for fact in facts:
+        values = list(fact.to_row())
+        values.append(now_ts)  # updated_at
+        exists = conn.execute(
+            "SELECT 1 FROM usage_facts WHERE dedup_key=?", (fact.dedup_key,)
+        ).fetchone()
+        conn.execute(sql, values)
+        if exists:
+            updated += 1
+        else:
+            inserted += 1
+    conn.commit()
+    return {"inserted": inserted, "updated": updated}
+
+
+def upsert_balance_snapshots(
+    conn: sqlite3.Connection, snapshots: Iterable[BalanceSnapshot]
+) -> Dict[str, int]:
+    """幂等写入余额快照（``UNIQUE(dedup_key)``）。返回 inserted/updated。"""
+    snapshots = list(snapshots or [])
+    if not snapshots:
+        return {"inserted": 0, "updated": 0}
+    placeholders = ",".join("?" for _ in BALANCE_SNAPSHOT_COLUMNS)
+    sql = (
+        f"INSERT INTO balance_snapshots ({','.join(BALANCE_SNAPSHOT_COLUMNS)})"
+        f" VALUES ({placeholders}) "
+        "ON CONFLICT(dedup_key) DO UPDATE SET "
+        "source_id=excluded.source_id, source=excluded.source, vendor=excluded.vendor, "
+        "account=excluded.account, as_of=excluded.as_of, currency=excluded.currency, "
+        "balance=excluded.balance, raw=excluded.raw, ingested_at=excluded.ingested_at"
+    )
+    inserted = updated = 0
+    for snap in snapshots:
+        exists = conn.execute(
+            "SELECT 1 FROM balance_snapshots WHERE dedup_key=?", (snap.dedup_key,)
+        ).fetchone()
+        conn.execute(sql, list(snap.to_row()))
+        if exists:
+            updated += 1
+        else:
+            inserted += 1
+    conn.commit()
+    return {"inserted": inserted, "updated": updated}
+
+
+def supersede_snapshot_rows(
+    conn: sqlite3.Connection,
+    source_id: str,
+    granularity: str,
+    start: str,
+    end: str,
+    run_id: int,
+) -> int:
+    """把同一接入点、同一粒度、同一窗口内**本批没有出现**的活跃行标为 superseded。
+
+    用于全量快照连接器（百炼 / AWS / 火山 / 腾讯）：厂商重算或 TopN 变化后，
+    旧行自动退场，避免残留脏数据；不是物理删除，审计仍可回看。返回受影响行数。
+
+    ``granularity == "MONTH"`` 时把窗口规整为当月 1 号区间（``start[:7]-01`` ~
+    ``end[:7]-01``），因为 MONTH 行的 ``period`` 统一归到当月 1 号。
+    """
+    if not source_id or not start or not end:
+        return 0
+    gran = (granularity or "DAY").upper()
+    if gran == "MONTH":
+        if len(start) >= 7:
+            start = f"{start[:7]}-01"
+        if len(end) >= 7:
+            end = f"{end[:7]}-01"
+    cur = conn.execute(
+        "UPDATE expenses SET ledger_status=?, updated_at=?"
+        " WHERE source_id=? AND granularity=? AND period>=? AND period<=?"
+        " AND ledger_status=? AND (last_run_id IS NULL OR last_run_id != ?)",
+        (
+            LEDGER_STATUS_SUPERSEDED,
+            now(),
+            source_id,
+            gran,
+            start,
+            end,
+            LEDGER_STATUS_ACTIVE,
+            int(run_id),
+        ),
+    )
+    conn.commit()
+    return int(cur.rowcount or 0)
+
+
+def fetch_active_expenses_for_buckets(
+    conn: sqlite3.Connection, buckets: Iterable[tuple]
+) -> List[Expense]:
+    """按 ``(source_id, account, period, granularity)`` 读取活跃费用行。
+
+    用于核对与异常检测改为「查库重算」：不只看本批记录，而是把该窗口/粒度里所有
+    活跃行一起纳入，避免合计与明细分两次采造成误报。
+    """
+    conds: List[str] = []
+    args: List[Any] = []
+    seen = set()
+    for source_id, account, period, granularity in buckets or []:
+        key = (source_id, account, period, granularity)
+        if key in seen:
+            continue
+        seen.add(key)
+        conds.append(
+            "(source_id=? AND account=? AND period=? AND granularity=?)"
+        )
+        args.extend([source_id, account, period, (granularity or "DAY").upper()])
+    if not conds:
+        return []
+    sql = (
+        "SELECT * FROM expenses WHERE ledger_status=? AND ("
+        + " OR ".join(conds)
+        + ") ORDER BY period, source, id"
+    )
+    rows = conn.execute(sql, [LEDGER_STATUS_ACTIVE, *args]).fetchall()
+    return [Expense.from_row(r) for r in rows]
 
 
 def delete_expenses_by_dimension_keys(
@@ -299,10 +464,14 @@ def last_collect_at(conn: sqlite3.Connection, connector: str = "", account: str 
 def count_expenses(conn: sqlite3.Connection, record_type: str = "") -> int:
     if record_type:
         row = conn.execute(
-            "SELECT COUNT(*) c FROM expenses WHERE record_type=?", (record_type,)
+            "SELECT COUNT(*) c FROM expenses WHERE ledger_status=? AND record_type=?",
+            (LEDGER_STATUS_ACTIVE, record_type),
         ).fetchone()
     else:
-        row = conn.execute("SELECT COUNT(*) c FROM expenses").fetchone()
+        row = conn.execute(
+            "SELECT COUNT(*) c FROM expenses WHERE ledger_status=?",
+            (LEDGER_STATUS_ACTIVE,),
+        ).fetchone()
     return int(row["c"]) if row else 0
 
 
@@ -315,7 +484,9 @@ def distinct_values(conn: sqlite3.Connection, column: str) -> List[str]:
     if column not in allowed:
         raise HubError(f"不允许按该列分组: {column}")
     rows = conn.execute(
-        f"SELECT DISTINCT {column} v FROM expenses WHERE {column} != '' ORDER BY v"
+        f"SELECT DISTINCT {column} v FROM expenses"
+        f" WHERE ledger_status=? AND {column} != '' ORDER BY v",
+        (LEDGER_STATUS_ACTIVE,),
     ).fetchall()
     return [r["v"] for r in rows]
 
@@ -327,6 +498,10 @@ def _where(filters: Optional[Dict[str, Any]]) -> Tuple[str, List[Any]]:
     filters = filters or {}
     clauses: List[str] = []
     args: List[Any] = []
+    # 默认只看活跃账本行；审计需要看被快照替换的旧行时显式传 include_superseded=True。
+    if not filters.get("include_superseded"):
+        clauses.append("ledger_status = ?")
+        args.append(LEDGER_STATUS_ACTIVE)
     if filters.get("start"):
         clauses.append("period >= ?")
         args.append(filters["start"])
@@ -626,10 +801,16 @@ def migrate_legacy(
 __all__ = [
     "SCHEMA",
     "EXPENSE_COLUMNS",
+    "USAGE_FACT_COLUMNS",
+    "BALANCE_SNAPSHOT_COLUMNS",
     "connect",
     "init_db",
     "open_db",
     "upsert_expenses",
+    "upsert_usage_facts",
+    "upsert_balance_snapshots",
+    "supersede_snapshot_rows",
+    "fetch_active_expenses_for_buckets",
     "log_run",
     "update_run",
     "finish_run",
