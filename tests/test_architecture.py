@@ -14,6 +14,7 @@ ENTRY_DEPS = {
     "hub",
     "integrations",
     "plugins",
+    "targets",
 }
 # 同包内部可以互相引用。跨包例外精确到文件。
 ALLOWED = {
@@ -28,6 +29,7 @@ ALLOWED = {
     "integrations": {"core"},
     "plugin_sdk": {"core", "connectors", "integrations"},
     "plugins": {"core", "config", "connectors", "integrations"},
+    "targets": {"core", "integrations"},
     "api": ENTRY_DEPS | {"jobs"},
     "cli": ENTRY_DEPS | {"jobs"},
     "jobs": ENTRY_DEPS,

@@ -1,6 +1,7 @@
 {
   "db_path": "data/costhub.db",
   "accounts_file": "accounts.json",
+  "targets_file": "targets.json",
   "archive_dir": "data/archive",
 
   "granularity": "DAY",
@@ -67,6 +68,42 @@
     "analytics": {
       "enabled": true,
       "path": "out/analytics.json"
+    },
+    "custom_webhook": {
+      "enabled": false,
+      "url": "https://finance.example.com/api/vouchers",
+      "method": "POST",
+      "auth_type": "bearer",
+      "auth_secret_env": "FINANCE_API_TOKEN",
+      "field_mapping": {
+        "voucher_date": "period",
+        "amount": "amount_base",
+        "dept": "attributes.project",
+        "subject": "mapped_subject"
+      },
+      "account_mapping": {
+        "ai_inference": "6602.01-AI算力费"
+      },
+      "batch_size": 50,
+      "payload_wrapper_key": "items",
+      "timeout": 30
+    },
+    "custom_tabular": {
+      "enabled": false,
+      "path": "out/vouchers.csv",
+      "format": "csv",
+      "columns": [
+        { "header": "记账日期", "field": "period" },
+        { "header": "借方科目", "field": "mapped_subject" },
+        { "header": "项目", "field": "attributes.project" },
+        { "header": "金额(本位币)", "field": "amount_base" },
+        { "header": "粒度", "field": "granularity" }
+      ],
+      "account_mapping": {
+        "ai_inference": "6602.01-AI算力费"
+      },
+      "granularity": "MONTH",
+      "include_bom": true
     }
   },
 

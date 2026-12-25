@@ -23,6 +23,7 @@ from ..core.models import (
     FEE_TYPE_NAMES,
     VENDOR_NAMES,
     Expense,
+    compute_dedup_key,
 )
 from ..core.redact import redact_url
 from .base import (
@@ -245,10 +246,18 @@ class EnterpriseIntegration(BaseIntegration):
         state_path = str(self.opt("state_path") or state_file_path(csv_path))
         mode = str(self.opt("mode") or "file").strip().lower()
 
+        force = bool((context or {}).get("force"))
         delivered: Dict[str, Any] = (
             {} if self.opt("reset_state") else load_delivered(state_path)
         )
-        new_items, skipped = split_new(expenses, delivered)
+        if force:
+            # force 只绕过本次去重过滤，不能清空历史日期的 sidecar 状态。
+            new_items = [
+                (e.dedup_key or compute_dedup_key(e), e) for e in expenses
+            ]
+            skipped = 0
+        else:
+            new_items, skipped = split_new(expenses, delivered)
 
         for key, expense in new_items:
             delivered[key] = {
@@ -271,6 +280,10 @@ class EnterpriseIntegration(BaseIntegration):
             "path": os.path.abspath(csv_path),
             "journal_path": os.path.abspath(journal_path),
             "state_path": os.path.abspath(state_path),
+            "delivered_keys": [
+                key for key, _expense in new_items
+            ],
+            "failed_keys": [],
         }
 
         if mode == "webhook":

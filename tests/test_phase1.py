@@ -60,13 +60,13 @@ class TestMigrations(unittest.TestCase):
                 [m[0] for m in migrations.MIGRATIONS]
                 == sorted(m[0] for m in migrations.MIGRATIONS)
             )
-            self.assertEqual(migrations.apply_migrations(conn), 2)
-            self.assertEqual(migrations.apply_migrations(conn), 2)
+            self.assertEqual(migrations.apply_migrations(conn), 3)
+            self.assertEqual(migrations.apply_migrations(conn), 3)
             rows = conn.execute(
                 "SELECT version, description, applied_at FROM schema_version"
             ).fetchall()
-            self.assertEqual(len(rows), 2)
-            self.assertEqual({r["version"] for r in rows}, {1, 2})
+            self.assertEqual(len(rows), 3)
+            self.assertEqual({r["version"] for r in rows}, {1, 2, 3})
             for row in rows:
                 self.assertTrue(row["description"])
                 self.assertTrue(row["applied_at"])
@@ -183,7 +183,7 @@ class TestMigrations(unittest.TestCase):
                 self.assertIn(col, run_cols)
             self.assertIn("granularity", archive_cols)
             self.assertIn("granularity", index_sql)
-            self.assertEqual(version_rows, 2)
+            self.assertEqual(version_rows, 3)
 
 
 class TestSharedHttp(unittest.TestCase):

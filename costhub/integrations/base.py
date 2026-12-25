@@ -269,6 +269,9 @@ class BaseIntegration:
     config_schema: List[Dict[str, Any]] = []
     #: 一句话说明（供插件市场 / 元信息展示）
     description: str = ""
+    #: 投递模式：``append`` 增量追加（默认，按目标账本去重）；
+    #: ``snapshot`` 快照报表（重复生成覆盖同一产物，不受已投递键过滤）
+    delivery_mode: str = "append"
 
     def __init__(self, options: Optional[Dict[str, Any]] = None):
         self.options = options or {}
@@ -341,6 +344,9 @@ class BaseIntegration:
             ),
             "plugin_api_version": int(
                 getattr(cls, "plugin_api_version", 1) or 1
+            ),
+            "delivery_mode": str(
+                getattr(cls, "delivery_mode", "append") or "append"
             ),
         }
 

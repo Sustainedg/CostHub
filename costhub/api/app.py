@@ -270,6 +270,27 @@ class PushRequest(BaseModel):
     options: Optional[Dict[str, Any]] = None
 
 
+class TargetUpsertRequest(BaseModel):
+    """新增 / 更新下游财务目标（字段不同出口各异，交给 targets.normalize_target）。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    name: Optional[str] = None
+    integration: Optional[str] = None
+    enabled: Optional[bool] = None
+    scope: Optional[Dict[str, Any]] = None
+    options: Optional[Dict[str, Any]] = None
+
+
+class TargetPushRequest(BaseModel):
+    """触发某个财务目标的投递。"""
+
+    start: Optional[str] = None
+    end: Optional[str] = None
+    dry_run: bool = False
+    force: bool = False
+
+
 # --------------------------------------------------------------------------- #
 # 应用
 # --------------------------------------------------------------------------- #
@@ -302,6 +323,56 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         from ..hub import ExpenseHub
 
         return ExpenseHub(db_path=cfg.db_path, config=cfg.data)
+
+    def list_target_views() -> List[Dict[str, Any]]:
+        """读取 targets.json 并返回脱敏后的目标列表（供 API 复用）。"""
+        from .. import targets as targets_mod
+
+        loaded = (
+            targets_mod.load_targets_file(cfg.targets_file)
+            or targets_mod.targets_template()
+        )
+        items: List[Dict[str, Any]] = []
+        for target_id, spec in (loaded.get("targets") or {}).items():
+            if not isinstance(spec, dict):
+                continue
+            masked = targets_mod.mask_target(spec)
+            view = {"id": str(target_id), "target_id": str(target_id)}
+            view.update(masked)
+            view["enabled"] = bool(spec.get("enabled", True))
+            scope = spec.get("scope") if isinstance(spec.get("scope"), dict) else {}
+            view["scope"] = {
+                "accounts": list(scope.get("accounts") or []),
+                "vendors": list(scope.get("vendors") or []),
+                "categories": list(scope.get("categories") or []),
+                "granularity": str(scope.get("granularity") or ""),
+                "record_type": (
+                    "detail"
+                    if scope.get("record_type") is None
+                    else str(scope.get("record_type")).strip().lower()
+                ),
+            }
+            items.append(view)
+        return items
+
+    def targets_response(extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        from .. import targets as targets_mod
+        from ..integrations import list_integrations
+
+        items = list_target_views()
+        body: Dict[str, Any] = {
+            "targets": items,
+            "targets_by_id": {item["id"]: item for item in items},
+            "meta": {
+                "targets_file": os.path.abspath(cfg.targets_file),
+                "integrations": [
+                    _integration_view(name) for name in list_integrations()
+                ],
+            },
+        }
+        if extra:
+            body.update(extra)
+        return body
 
     # ------------------------------------------------------------------ #
     # 登录态校验（除白名单外的 /api/* 都需要已登录）
@@ -529,7 +600,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         from . import settings_service
 
         try:
-            payload = req.model_dump()
+            payload = req.model_dump(exclude_unset=True)
             return settings_service.upsert_integration(
                 cfg, payload.pop("name"), payload
             )
@@ -544,6 +615,116 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             return settings_service.delete_integration(cfg, name)
         except settings_service.SettingsError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+
+    # ------------------------------------------------------------------ #
+    # 下游多实例财务目标与投递记录（Phase 4）
+    # ------------------------------------------------------------------ #
+    @app.get("/api/targets")
+    def targets_list():
+        from .. import targets as targets_mod
+
+        try:
+            return targets_response()
+        except targets_mod.TargetError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.put("/api/targets/{target_id}")
+    def targets_upsert(target_id: str, req: TargetUpsertRequest):
+        from .. import targets as targets_mod
+        from . import settings_service
+
+        payload = req.model_dump()
+        if isinstance(payload.get("target"), dict):
+            payload = payload["target"]
+        try:
+            loaded = (
+                targets_mod.load_targets_file(cfg.targets_file)
+                or targets_mod.targets_template()
+            )
+            existing = (
+                loaded.get("targets", {}).get(target_id)
+                if isinstance(loaded.get("targets"), dict)
+                else None
+            )
+            spec = targets_mod.normalize_target(
+                target_id, payload, existing if isinstance(existing, dict) else None
+            )
+            targets = loaded.setdefault("targets", {})
+            if not isinstance(targets, dict):
+                targets = {}
+                loaded["targets"] = targets
+            targets[target_id] = spec
+            targets_mod.save_targets_file(cfg.targets_file, loaded)
+        except (targets_mod.TargetError, settings_service.SettingsError) as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        body = targets_response({"ok": True})
+        masked = targets_mod.mask_target(spec)
+        view = {"id": target_id, "target_id": target_id}
+        view.update(masked)
+        view["enabled"] = bool(spec.get("enabled", True))
+        view["scope"] = dict(spec.get("scope") or {})
+        body.update(view)
+        body["target"] = view
+        return body
+
+    @app.delete("/api/targets/{target_id}")
+    def targets_delete(target_id: str):
+        from .. import targets as targets_mod
+
+        try:
+            loaded = (
+                targets_mod.load_targets_file(cfg.targets_file)
+                or targets_mod.targets_template()
+            )
+            targets = loaded.get("targets")
+            if not isinstance(targets, dict):
+                targets = {}
+            if target_id not in targets:
+                raise HTTPException(status_code=404, detail=f"财务目标不存在：{target_id}")
+            targets.pop(target_id)
+            loaded["targets"] = targets
+            targets_mod.save_targets_file(cfg.targets_file, loaded)
+        except targets_mod.TargetError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return targets_response({"ok": True, "deleted": target_id})
+
+    @app.post("/api/targets/{target_id}/push")
+    def targets_push(target_id: str, req: TargetPushRequest):
+        from .. import jobs
+
+        try:
+            result = jobs.run_push_target(
+                cfg,
+                target_id,
+                start=req.start or "",
+                end=req.end or "",
+                dry_run=bool(req.dry_run),
+                force=bool(req.force),
+            )
+        except CostHubError as e:
+            raise HTTPException(
+                status_code=400, detail=redact_text(str(e))
+            ) from e
+        if not result.get("ok", True) and not req.dry_run:
+            return JSONResponse(status_code=502, content=result)
+        return result
+
+    @app.get("/api/deliveries")
+    def deliveries(
+        target_id: Optional[str] = Query(None),
+        status: Optional[str] = Query(None),
+        limit: int = Query(100, ge=1, le=5000),
+    ):
+        hub = get_hub()
+        try:
+            items = hub.list_deliveries(
+                target_id=target_id or None,
+                status=status or None,
+                limit=limit,
+            )
+        finally:
+            hub.close()
+        return {"items": items}
 
     # ------------------------------------------------------------------ #
     # 健康检查
@@ -798,7 +979,8 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         from .. import accounts as accounts_mod
         from .. import jobs
 
-        granularity = (req.granularity or cfg.get("granularity") or "DAY").upper()
+        requested_gran = (req.granularity or "").strip().upper()
+        granularity = requested_gran or (cfg.get("granularity") or "DAY").upper()
         if granularity not in GRANULARITIES:
             raise HTTPException(
                 status_code=400,
@@ -819,7 +1001,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             connector_override=req.connector_name,
             start=req.start or "",
             end=req.end or "",
-            granularity=granularity,
+            granularity=requested_gran or None,
             dimensions=req.dimensions,
             strict=False,
             errors=build_errors,

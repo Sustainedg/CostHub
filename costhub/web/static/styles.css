@@ -897,6 +897,27 @@ body.is-gated { overflow: hidden; }
 .check-results__name { font-weight: 600; }
 .check-results__msg { color: var(--text-soft); word-break: break-all; }
 
+.subform__subtitle {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--text-soft);
+}
+
+.field__control--textarea {
+  min-height: 72px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.schema-form:empty { display: none; }
+
+.schema-field__hint {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  line-height: 1.45;
+}
+
 @media (max-width: 760px) {
   .settings { flex-direction: column; }
   .settings__nav {

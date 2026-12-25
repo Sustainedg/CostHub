@@ -10,6 +10,8 @@
     excel        Excel 导出（xlsx，无 openpyxl 时降级为 csv）
     api          API 推送（JSON 报文，POST/PUT，支持分批）
     analytics    数据分析（JSON 报告 + Markdown 报告）
+    custom_webhook  零代码自定义 Webhook / 财务 API
+    custom_tabular  零代码自定义财务表格 / 凭证导出
 
 导入本包即完成全部内置业务出口注册。注册表见
 ``costhub.integrations.base.INTEGRATIONS``。
@@ -33,6 +35,8 @@ from . import enterprise  # noqa: F401,E402
 from . import excel  # noqa: F401,E402
 from . import api  # noqa: F401,E402
 from . import analytics  # noqa: F401,E402
+from . import custom_webhook  # noqa: F401,E402
+from . import custom_tabular  # noqa: F401,E402
 
 
 __all__ = [
@@ -48,4 +52,6 @@ __all__ = [
     "excel",
     "api",
     "analytics",
+    "custom_webhook",
+    "custom_tabular",
 ]

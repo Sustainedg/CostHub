@@ -33,6 +33,7 @@
  L4     │ costhub/integrations/ │      │ costhub/api/  costhub/cli.py │
         │ personal · enterprise │      │ FastAPI 看板 + CLI          │
         │ excel · api · analytics│     │ costhub/web/static/ 看板前端  │
+        │ custom_webhook/tabular│      │ 多目标 targets.json + 投递账本│
         └───────────────────────┘      └─────────────────────────────┘
 ```
 
@@ -52,6 +53,7 @@
 | L3 费用管理中心 | `costhub/hub/` | 去重、核对、异常检测、分类、落库、归档 | 唯一的口径来源；看板和业务出口都从这里取数 |
 | 认证 | `costhub/hub/auth.py` | 管理员账户、口令散列、Cookie 会话 | 在 Hub 层访问 SQLite；只存口令散列和 token 摘要 |
 | L4 业务出口 | `costhub/integrations/` | 把 `Expense` 送到记账系统 / Excel / API / 报表 | 只依赖 `core`；幂等推送；不碰数据库 |
+| 财务目标配置 | `costhub/targets.py` | 多实例目标（`targets.json`）：读写、`*_env` 解析、按出口 schema 脱敏 | 只依赖 `core` / `integrations`；不访问 Hub / SQLite / 连接器 |
 | 内核 | `costhub/core/` | `RawRecord` / `Expense` 模型、注册表、错误类型 | 零依赖，任何层都可 import |
 | 插件 SDK | `costhub/plugin_sdk.py` | 社区插件唯一稳定公开入口（重导出基类 / 模型 / HTTP 工具 / 脱敏） | 只依赖 `core` / `connectors` / `integrations` |
 | 插件内核 | `costhub/plugins.py` | 插件发现 / 静态审计 / 加载 / 启停 / 自检（目录 + entry_points 双通道） | 不导入 `hub` / `sqlite3`；单插件故障隔离 |
@@ -142,14 +144,22 @@ last_run_id      最近一次触及的采集批次
 ### 2.2 出口
 
 ```
-Expense[]  ──►  Integration.deliver(expenses, context)
-                   ├─ split_new()      按 sidecar state 过滤已推送的 dedup_key
-                   ├─ 写产物（CSV / xlsx / JSON / HTTP）
-                   └─ save_delivered() 记下新推的 dedup_key
+Expense[] ──► targets.json（target_id + scope + integration + options）
+                   ├─ scope 过滤 accounts/vendors/categories/granularity/record_type
+                   ├─ append 型按 deliveries(target_id) 过滤已成功 dedup_key
+                   └─ Integration.deliver(expenses, context)
+                         ├─ split_new()      出口自有 sidecar state（文件型出口）
+                         ├─ 写产物（CSV / xlsx / JSON / HTTP）
+                         ├─ 返回 delivered_keys / failed_keys（可选）
+                         └─ Hub 把成功键写 deliveries(status='ok')
+                               失败可写 status='failed'，不阻断重试
 ```
 
 幂等键落在输出文件旁边的 `<path>.state.json`。文件损坏或缺失时按「什么都没推过」处理，
 宁可重推也不静默丢数据。
+
+多实例财务目标（`targets.json`）另由 Hub 的 `deliveries` 表按
+`(target_id, dedup_key)` 隔离记账；旧版 `config.json → integrations.<name>` 路径继续可用。
 
 ---
 
@@ -336,6 +346,7 @@ granularity_name / period_label / amount / tax_amount`（见 `BUSINESS_LEDGER_FI
 | 新汇率 | `config.json` → `normalization.fx.rates` | 不用改代码 |
 | 新费用分类 | `costhub/core/models.py` → `CATEGORIES` + `costhub/hub/classify.py` → `KEYWORD_RULES`（连接器默认分类可用 `default_category` 声明，`hub.vendor_categories` 可按 vendor 覆盖） | 分类枚举仍需改 core；单平台默认分类不用 |
 | 新业务出口 | `costhub/integrations/new.py` | 继承 `BaseIntegration`，实现 `deliver()`，`@register("name")` 注册 |
+| 新财务目标实例 | `targets.json` | 引用已注册出口 `integration`，配置 `scope` / `options`；Web「财务目标」面板或 `PUT /api/targets/{target_id}` |
 | 新看板接口 | `costhub/api/app.py` | 加路由，口径一律调 `hub` 层 |
 | 新 CLI 命令 | `costhub/cli.py` | 加子命令 + `HANDLERS` 注册 |
 
@@ -391,11 +402,12 @@ class BaseIntegration:
     plugin_api_version: int        # 插件 API 版本（Phase 3）
     config_schema: list            # 通用配置 Schema（驱动设置页自动渲染）
     description: str               # 一句话说明
+    delivery_mode: str             # append（增量，默认）| snapshot（快照报表）
 
     def deliver(self, expenses: List[Expense], context: Dict[str, Any]) -> Dict[str, Any]: ...
 
     @classmethod
-    def metadata(cls) -> dict: ...  # name/label/description/required_options/config_schema/plugin_api_version
+    def metadata(cls) -> dict: ...  # 含 required_options/config_schema/plugin_api_version/delivery_mode
 ```
 
 返回 `{"ok": bool, "count": int, "skipped": int, ...}`。
@@ -441,7 +453,8 @@ SQLite（WAL 模式），单文件，默认 `data/costhub.db`。
 | `anomalies` | 异常检测结果 | 无（按 `dedup_key + kind` 覆盖写） |
 | `users` | 管理员账户（PBKDF2-HMAC-SHA256 散列 + 盐） | `username` 唯一 |
 | `auth_sessions` | 登录会话（只存 token 的 SHA-256 摘要） | `token_hash` 主键 |
-| `schema_version` | 结构版本（v1 基础结构、v2 事实分表与快照列） | `version` 主键 |
+| `deliveries` | 下游多目标投递幂等账本（`target_id` / `integration` / `dedup_key` / `status` / `external_id` / `message` / `delivered_at`） | `UNIQUE(target_id, dedup_key)` |
+| `schema_version` | 结构版本（v1 基础结构、v2 事实分表与快照列、v3 `deliveries`） | `version` 主键 |
 
 写库统一走 `INSERT ... ON CONFLICT(dedup_key) DO UPDATE`，所以：
 
@@ -483,13 +496,21 @@ SQLite（WAL 模式），单文件，默认 `data/costhub.db`。
 | GET/PUT | `/api/settings` | 读取/更新脱敏后的配置与账号视图 |
 | POST/DELETE | `/api/settings/accounts*` | 账号增删改、默认账号、凭证检查 |
 | POST/DELETE | `/api/settings/integrations*` | 业务出口配置增改与停用 |
+| GET | `/api/targets` | 多实例财务目标列表（按出口 `config_schema` 脱敏） |
+| PUT/DELETE | `/api/targets/{target_id}` | 新增 / 更新 / 删除财务目标（`scope` 与 `options` 校验、secret 掩码保留） |
+| POST | `/api/targets/{target_id}/push` | 触发目标投递（`start` / `end` / `dry_run` / `force`） |
+| GET | `/api/deliveries` | 投递账本日志（`target_id` / `status` / `limit`，按目标隔离） |
 
 `/api/summary` 除了新字段，还保留了一组**兼容旧看板**的别名键
 （`series` / `total` / `currency` / `by_dimension`），
 这样老前端不用改也能跑。
 
-`/api/meta` 只返回连接器和业务出口的**元信息**（名字、label、必填参数），
-**绝不下发密钥**。
+`/api/meta` 与 `/api/settings` 透出连接器和业务出口的完整 `config_schema`、
+`capabilities` 与 `delivery_mode`，**绝不下发密钥**。账号保存支持按连接器
+`config_schema` 校验 / 脱敏专属参数，以及 `collect_granularity` /
+`collect_dimensions` 采集偏好。前端通过通用 `config_schema` 动态表单渲染任意
+源 / 出口插件配置（8 种字段类型，`secret` 支持“直接输入 / 环境变量名”切换），
+并可在「财务目标」面板配置多目标、立即推送与查看投递记录。
 
 除 `OPEN_API_PATHS`（健康检查、auth 状态/初始化/登录/登出）外，所有 `/api/*`
 都要求已登录；未登录返回 401。登录失败按 IP+用户名限流（5 分钟 5 次）。
@@ -534,6 +555,7 @@ python -m costhub migrate
 |---|---|
 | v1 | 基础结构：`expenses` / `collect_runs` / `bill_archives` / `reconciliations` / `anomalies` / `users` / `auth_sessions`，并补齐旧库缺列与归档唯一索引 |
 | v2 | 事实分表 `usage_facts` / `balance_snapshots`；`expenses` 增加 `source_id` / `attributes` / `ledger_status` / `first_run_id` / `last_run_id` 与索引 `idx_expenses_source_status` |
+| v3 | 多实例财务目标投递幂等账本 `deliveries` 与索引 `idx_deliveries_target_key` / `idx_deliveries_target_status` |
 
-空库初始化、从 v1 升级、重复执行都已覆盖（`tests/test_phase2.py`）。本项目不保留历史
+空库初始化、从 v1/v2 升级、重复执行都已覆盖（`tests/test_phase2.py` / `tests/test_phase4_targets.py`）。本项目不保留历史
 账单数据，若需要可直接删库重建；业务出口 sidecar（`*.state.json`）不改写旧键。

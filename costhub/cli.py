@@ -244,7 +244,7 @@ def cmd_collect(args: argparse.Namespace, cfg: Config) -> int:
 
     start = args.start or ""
     end = args.end or ""
-    granularity = (args.granularity or cfg.granularity).upper()
+    granularity = (args.granularity or "").upper() or None
     dimensions = list(args.dimensions) if args.dimensions else None
 
     build_errors: List[Dict[str, Any]] = []
@@ -579,6 +579,29 @@ def cmd_push(args: argparse.Namespace, cfg: Config) -> int:
     from .hub import ExpenseHub
     from .integrations import create_integration
 
+    target_id = getattr(args, "target", None)
+    if target_id:
+        from .jobs import run_push_target
+
+        try:
+            result = run_push_target(
+                cfg,
+                target_id,
+                start=args.start or "",
+                end=args.end or "",
+                dry_run=bool(getattr(args, "dry_run", False)),
+                force=bool(getattr(args, "force", False)),
+            )
+        except Exception as e:  # noqa: BLE001 - 统一脱敏后返回非零
+            _err(f"推送失败: {redact_text(str(e))}")
+            return 1
+        _p(_json_dump(result))
+        return 0 if result.get("ok") else 1
+
+    if not args.integration:
+        _err("请指定 --target <目标id> 或 --integration <业务出口名>")
+        return 1
+
     name = args.integration
     spec = dict((cfg.integrations or {}).get(name) or {})
     try:
@@ -798,7 +821,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     # push
     sp = sub.add_parser("push", help="推送到第四层业务出口")
-    sp.add_argument("--integration", required=True, help="业务出口名（见 integrations 列表）")
+    sp.add_argument("--integration", help="业务出口名（见 integrations 列表，兼容旧用法）")
+    sp.add_argument("--target", help="财务目标 id（targets.json 里的多实例目标）")
+    sp.add_argument("--dry-run", action="store_true", help="只演练不实际投递")
+    sp.add_argument("--force", action="store_true", help="忽略已投递账本强制重发")
     sp.add_argument("--option", action="append", help="覆盖配置，形如 --option url=https://...")
     _add_filters(sp)
     _add_granularity_filter(sp)

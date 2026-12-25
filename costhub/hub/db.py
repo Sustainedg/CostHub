@@ -16,7 +16,7 @@ import json
 import os
 import sqlite3
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from ..core.errors import HubError
 from ..core.models import (
@@ -624,6 +624,142 @@ def list_archives(
 
 
 # --------------------------------------------------------------------------- #
+# 投递幂等账本（Phase 4：按 target_id 隔离）
+# --------------------------------------------------------------------------- #
+def _delivery_row(
+    row: Any, integration: str
+) -> Optional[Dict[str, Any]]:
+    """把一条投递记录归一成字典；接受去重键字符串或字典。"""
+    if isinstance(row, str):
+        key = row.strip()
+        if not key:
+            return None
+        return {
+            "dedup_key": key,
+            "status": "ok",
+            "external_id": "",
+            "message": "",
+            "delivered_at": "",
+        }
+    if not isinstance(row, dict):
+        return None
+    key = str(row.get("dedup_key") or row.get("key") or "").strip()
+    if not key:
+        return None
+    status = str(row.get("status") or "ok").strip().lower()
+    if status not in ("ok", "failed"):
+        status = "ok" if status in ("success", "delivered", "") else "failed"
+    return {
+        "dedup_key": key,
+        "status": status,
+        "external_id": str(row.get("external_id") or ""),
+        "message": redact_text(str(row.get("message") or "")),
+        "delivered_at": str(row.get("delivered_at") or ""),
+    }
+
+
+def delivered_keys(conn: sqlite3.Connection, target_id: str) -> Set[str]:
+    """某目标已经**成功**投递的 ``dedup_key`` 集合。
+
+    只返回 ``status='ok'`` 的行；``failed`` 行不会被当成已投递，
+    因此失败批在下次重试时仍会被重新选中。
+    """
+    if not target_id:
+        return set()
+    rows = conn.execute(
+        "SELECT dedup_key FROM deliveries WHERE target_id=? AND status='ok'",
+        (str(target_id),),
+    ).fetchall()
+    return {str(r["dedup_key"]) for r in rows}
+
+
+def record_deliveries(
+    conn: sqlite3.Connection,
+    target_id: str,
+    integration: str,
+    rows: Iterable[Any],
+) -> Dict[str, int]:
+    """批量记录某个目标的投递结果（按 ``(target_id, dedup_key)`` 幂等 upsert）。
+
+    ``rows`` 可以是去重键字符串集合，也可以是含 ``dedup_key`` / ``status`` /
+    ``external_id`` / ``message`` / ``delivered_at`` 的字典集合。仅成功投递写
+    ``ok``；失败可写 ``failed``，不会阻断下次重试。返回写入计数。
+    """
+    if not target_id:
+        return {"recorded": 0, "ok": 0, "failed": 0}
+    if isinstance(rows, dict):
+        # 兼容 {"dedup_key": "...", ...} 单条记录与 {key: payload} 映射两种写法。
+        if "dedup_key" in rows or "key" in rows:
+            raw_rows: Iterable[Any] = [rows]
+        else:
+            raw_rows = [
+                {"dedup_key": key, "status": "ok"}
+                for key in rows.keys()
+            ]
+    else:
+        raw_rows = rows or []
+
+    now_ts = now()
+    recorded = ok_count = failed_count = 0
+    for raw in raw_rows:
+        item = _delivery_row(raw, integration)
+        if item is None:
+            continue
+        status = item["status"]
+        if status == "ok":
+            ok_count += 1
+        else:
+            failed_count += 1
+        conn.execute(
+            "INSERT INTO deliveries"
+            " (target_id, integration, dedup_key, status, external_id,"
+            "  message, delivered_at)"
+            " VALUES (?,?,?,?,?,?,?)"
+            " ON CONFLICT(target_id, dedup_key) DO UPDATE SET"
+            " integration=excluded.integration, status=excluded.status,"
+            " external_id=excluded.external_id, message=excluded.message,"
+            " delivered_at=excluded.delivered_at",
+            (
+                str(target_id),
+                str(integration or ""),
+                item["dedup_key"],
+                status,
+                item["external_id"],
+                item["message"],
+                item["delivered_at"] or now_ts,
+            ),
+        )
+        recorded += 1
+    conn.commit()
+    return {"recorded": recorded, "ok": ok_count, "failed": failed_count}
+
+
+def list_deliveries(
+    conn: sqlite3.Connection,
+    target_id: Optional[str] = None,
+    status: Optional[str] = None,
+    limit: int = 100,
+) -> List[Dict[str, Any]]:
+    """查询投递日志（可按目标 / 状态过滤，按最新优先）。"""
+    clauses: List[str] = []
+    args: List[Any] = []
+    if target_id:
+        clauses.append("target_id = ?")
+        args.append(str(target_id))
+    if status:
+        clauses.append("status = ?")
+        args.append(str(status).strip().lower())
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    bounded = max(1, min(int(limit or 100), 5000))
+    rows = conn.execute(
+        f"SELECT * FROM deliveries{where}"
+        " ORDER BY delivered_at DESC, id DESC LIMIT ?",
+        args + [bounded],
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+# --------------------------------------------------------------------------- #
 # 异常 / 核对
 # --------------------------------------------------------------------------- #
 def record_anomaly(
@@ -822,6 +958,9 @@ __all__ = [
     "sum_amount_base",
     "record_archive",
     "list_archives",
+    "delivered_keys",
+    "record_deliveries",
+    "list_deliveries",
     "record_anomaly",
     "list_anomalies",
     "record_reconciliation",

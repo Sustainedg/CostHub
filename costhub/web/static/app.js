@@ -31,12 +31,15 @@
     integrations: [],
     connectors: [],
     integrationsMeta: [],
+    targets: [],
+    targetsData: null,
     charts: { line: null, pie: null, bar: null },
     lastSummary: null,
     user: null,
     settings: null,
     editingAccount: null,
-    editingIntegration: null
+    editingIntegration: null,
+    editingTarget: null
   };
 
   var $ = function (id) { return document.getElementById(id); };
@@ -166,6 +169,9 @@
     accApiKey: $('acc-api-key'),
     accTokenEnvName: $('acc-token-env-name'),
     accTokenValue: $('acc-token-value'),
+    accSchema: $('acc-schema'),
+    accCollectGranularity: $('acc-collect-granularity'),
+    accCollectDimensions: $('acc-collect-dimensions'),
     btnSaveAccount: $('btn-save-account'),
     btnCancelAccount: $('btn-cancel-account'),
     accountFormHint: $('account-form-hint'),
@@ -176,19 +182,31 @@
     integrationFormTitle: $('integration-form-title'),
     integrationName: $('integration-name'),
     integrationEnabled: $('integration-enabled'),
-    integrationPath: $('integration-path'),
-    integrationMarkdownPath: $('integration-markdown-path'),
-    integrationUrl: $('integration-url'),
-    integrationTimeout: $('integration-timeout'),
-    integrationTokenEnv: $('integration-token-env'),
-    integrationApiKeyEnv: $('integration-api-key-env'),
-    integrationToken: $('integration-token'),
-    integrationApiKey: $('integration-api-key'),
-    integrationSheet: $('integration-sheet'),
-    integrationCostCenter: $('integration-cost-center'),
+    integrationSchema: $('integration-schema'),
     btnSaveIntegration: $('btn-save-integration'),
     btnCancelIntegration: $('btn-cancel-integration'),
     integrationFormHint: $('integration-form-hint'),
+
+    btnAddTarget: $('btn-add-target'),
+    btnRefreshDeliveries: $('btn-refresh-deliveries'),
+    targetsList: $('targets-list'),
+    targetsHint: $('targets-hint'),
+    targetForm: $('target-form'),
+    targetFormTitle: $('target-form-title'),
+    targetId: $('target-id'),
+    targetName: $('target-name'),
+    targetIntegration: $('target-integration'),
+    targetEnabled: $('target-enabled'),
+    targetScopeAccounts: $('target-scope-accounts'),
+    targetScopeVendors: $('target-scope-vendors'),
+    targetScopeCategories: $('target-scope-categories'),
+    targetScopeGranularity: $('target-scope-granularity'),
+    targetScopeRecordType: $('target-scope-record-type'),
+    targetSchema: $('target-schema'),
+    btnSaveTarget: $('btn-save-target'),
+    btnCancelTarget: $('btn-cancel-target'),
+    targetFormHint: $('target-form-hint'),
+    deliveriesList: $('deliveries-list'),
 
     pwdForm: $('pwd-form'),
     pwdOld: $('pwd-old'),
@@ -1064,10 +1082,244 @@
     return el ? String(el.value || '').trim() : '';
   }
 
+  /* ---------------- 通用 config_schema 动态表单 ---------------- */
+
+  function schemaFieldList(schema) {
+    if (!Array.isArray(schema)) return [];
+    return schema.filter(function (f) { return f && f.key; });
+  }
+
+  function schemaHasValue(values, key) {
+    return values && Object.prototype.hasOwnProperty.call(values, key);
+  }
+
+  function schemaDefaultValue(item, values) {
+    if (schemaHasValue(values, item.key)) return values[item.key];
+    if (schemaHasValue(item, 'default')) return item.default;
+    return '';
+  }
+
+  function syncSecretFieldVisibility(wrap) {
+    var modeEl = wrap.querySelector('.schema-secret-mode');
+    var direct = wrap.querySelector('[data-schema-input="' + wrap.getAttribute('data-schema-key') + '"]');
+    var env = wrap.querySelector('[data-schema-input="' + wrap.getAttribute('data-schema-key') + '_env"]');
+    var isEnv = modeEl && modeEl.value === 'env';
+    if (direct) direct.hidden = !!isEnv;
+    if (env) env.hidden = !isEnv;
+  }
+
+  /**
+   * 按 config_schema 渲染通用表单（支持 8 种 FieldSchema 类型）。
+   * 返回渲染后的字段数量；secret 字段支持切换「直接输入 / 环境变量名」。
+   */
+  function renderSchemaForm(container, schema, values, skipKeys) {
+    if (!container) return 0;
+    container.innerHTML = '';
+    var skip = {};
+    (skipKeys || []).forEach(function (k) { skip[k] = true; });
+    var count = 0;
+    schemaFieldList(schema).forEach(function (item) {
+      if (skip[item.key]) return;
+      var type = String(item.type || 'string').toLowerCase();
+      var label = item.label || item.key;
+      var wrap = document.createElement('div');
+      wrap.className = 'field schema-field';
+      wrap.setAttribute('data-schema-key', item.key);
+      wrap.setAttribute('data-schema-type', type);
+      wrap.setAttribute('data-schema-label', label);
+
+      var lab = document.createElement('span');
+      lab.className = 'field__label';
+      lab.textContent = label + (item.required ? ' *' : '');
+      wrap.appendChild(lab);
+
+      var value = schemaDefaultValue(item, values || {});
+      var input;
+      if (type === 'secret') {
+        var envVal = values && values[item.key + '_env'];
+        var mode = envVal ? 'env' : 'direct';
+        var modeSel = document.createElement('select');
+        modeSel.className = 'field__control schema-secret-mode';
+        var optDirect = document.createElement('option');
+        optDirect.value = 'direct';
+        optDirect.textContent = '直接输入密文 / 保持掩码';
+        modeSel.appendChild(optDirect);
+        if (item.env_fallback) {
+          var optEnv = document.createElement('option');
+          optEnv.value = 'env';
+          optEnv.textContent = '使用环境变量名';
+          modeSel.appendChild(optEnv);
+        }
+        modeSel.value = mode;
+        wrap.appendChild(modeSel);
+
+        input = document.createElement('input');
+        input.type = 'password';
+        input.autocomplete = 'off';
+        input.className = 'field__control schema-input';
+        input.setAttribute('data-schema-input', item.key);
+        input.value = value == null ? '' : String(value);
+        input.placeholder = item.placeholder || '留空 / 保持掩码表示不修改';
+        wrap.appendChild(input);
+        if (item.env_fallback) {
+          var envInput = document.createElement('input');
+          envInput.type = 'text';
+          envInput.className = 'field__control schema-input';
+          envInput.setAttribute('data-schema-input', item.key + '_env');
+          envInput.value = envVal == null ? '' : String(envVal);
+          envInput.placeholder = '环境变量名，如 MY_API_TOKEN';
+          wrap.appendChild(envInput);
+        }
+        modeSel.addEventListener('change', function () { syncSecretFieldVisibility(wrap); });
+        syncSecretFieldVisibility(wrap);
+      } else if (type === 'select') {
+        input = document.createElement('select');
+        input.className = 'field__control schema-input';
+        input.setAttribute('data-schema-input', item.key);
+        var options = Array.isArray(item.options) ? item.options : [];
+        options.forEach(function (opt) {
+          var val = (opt && typeof opt === 'object') ? opt.value : opt;
+          var text = (opt && typeof opt === 'object') ? (opt.label || opt.value) : String(opt);
+          if ((val === '' || val == null) && !text) text = '不限制 / 默认';
+          var o = document.createElement('option');
+          o.value = val == null ? '' : String(val);
+          o.textContent = text;
+          input.appendChild(o);
+        });
+        var chosen = value == null ? '' : String(value);
+        if (chosen !== '' || options.indexOf('') >= 0) input.value = chosen;
+        if (options.indexOf(chosen) < 0 && options.length && chosen === '') {
+          input.value = (options[0] && typeof options[0] === 'object')
+            ? String(options[0].value) : String(options[0]);
+        }
+        wrap.appendChild(input);
+      } else if (type === 'boolean') {
+        input = document.createElement('input');
+        input.type = 'checkbox';
+        input.setAttribute('data-schema-input', item.key);
+        if (value === true || value === 'true' || value === 1 || value === '1') input.checked = true;
+        if (value === undefined || value === '') input.checked = !!item.default;
+        wrap.className = 'field field--check schema-field';
+        wrap.appendChild(input);
+      } else if (type === 'number') {
+        input = document.createElement('input');
+        input.type = 'number';
+        input.step = 'any';
+        input.className = 'field__control schema-input';
+        input.setAttribute('data-schema-input', item.key);
+        input.value = value == null ? '' : String(value);
+        wrap.appendChild(input);
+      } else if (type === 'url') {
+        input = document.createElement('input');
+        input.type = 'url';
+        input.className = 'field__control schema-input';
+        input.setAttribute('data-schema-input', item.key);
+        input.value = value == null ? '' : String(value);
+        input.placeholder = item.placeholder || 'https://...';
+        wrap.appendChild(input);
+      } else if (type === 'kv_map' || type === 'json') {
+        input = document.createElement('textarea');
+        input.className = 'field__control field__control--textarea schema-input';
+        input.rows = 3;
+        input.setAttribute('data-schema-input', item.key);
+        if (value && typeof value === 'object') {
+          input.value = JSON.stringify(value, null, 2);
+        } else if (value != null) {
+          input.value = String(value);
+        } else {
+          input.value = type === 'kv_map' ? '{}' : '[]';
+        }
+        wrap.appendChild(input);
+      } else {
+        input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'field__control schema-input';
+        input.setAttribute('data-schema-input', item.key);
+        input.value = value == null ? '' : String(value);
+        input.placeholder = item.placeholder || '';
+        wrap.appendChild(input);
+      }
+      if (item.description) {
+        var hint = document.createElement('span');
+        hint.className = 'schema-field__hint';
+        hint.textContent = item.description;
+        wrap.appendChild(hint);
+      }
+      container.appendChild(wrap);
+      count += 1;
+    });
+    return count;
+  }
+
+  /**
+   * 收集通用 Schema 表单的值，返回可直接提交后端的扁平对象。
+   * secret 根据「直接输入 / 环境变量名」模式分别提交 key 或 key_env；
+   * kv_map / json 自动解析 JSON，非法时抛错由上层 showError。
+   */
+  function collectSchemaForm(container, schema) {
+    var out = {};
+    if (!container) return out;
+    var wraps = container.querySelectorAll('.schema-field[data-schema-key]');
+    Array.prototype.forEach.call(wraps, function (wrap) {
+      var key = wrap.getAttribute('data-schema-key');
+      var type = wrap.getAttribute('data-schema-type');
+      var label = wrap.getAttribute('data-schema-label') || key;
+      if (type === 'secret') {
+        var modeEl = wrap.querySelector('.schema-secret-mode');
+        var direct = wrap.querySelector('[data-schema-input="' + key + '"]');
+        var env = wrap.querySelector('[data-schema-input="' + key + '_env"]');
+        if (modeEl && modeEl.value === 'env') {
+          var envName = env ? String(env.value || '').trim() : '';
+          out[key + '_env'] = envName;
+          out[key] = '';
+        } else {
+          out[key] = direct ? direct.value : '';
+          if (env && env.value) out[key + '_env'] = '';
+        }
+        return;
+      }
+      var input = wrap.querySelector('[data-schema-input="' + key + '"]');
+      if (!input) return;
+      if (type === 'boolean') {
+        out[key] = !!input.checked;
+      } else if (type === 'number') {
+        var rawNum = String(input.value || '').trim();
+        if (rawNum !== '') {
+          var n = Number(rawNum);
+          if (!isFinite(n)) throw new Error(label + ' 应为数字');
+          out[key] = n;
+        } else {
+          out[key] = null;
+        }
+      } else if (type === 'kv_map' || type === 'json') {
+        var raw = String(input.value || '').trim();
+        if (!raw) {
+          out[key] = type === 'kv_map' ? {} : [];
+          return;
+        }
+        var parsed;
+        try {
+          parsed = JSON.parse(raw);
+        } catch (err) {
+          throw new Error(label + ' 不是合法 JSON');
+        }
+        if (type === 'kv_map' && (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))) {
+          throw new Error(label + ' 应为 JSON 对象');
+        }
+        out[key] = parsed;
+      } else {
+        out[key] = input.value;
+      }
+    });
+    return out;
+  }
+
   function openSettings() {
     els.settingsModal.hidden = false;
     switchSettingsTab('config');
     loadSettings();
+    loadTargets().catch(function () {});
+    loadDeliveries().catch(function () {});
   }
 
   function closeSettings() {
@@ -1089,7 +1341,14 @@
     if (!els.settingsTabs) return;
     els.settingsTabs.addEventListener('click', function (e) {
       var btn = e.target.closest('.settings__tab');
-      if (btn) switchSettingsTab(btn.getAttribute('data-tab'));
+      if (btn) {
+        var tab = btn.getAttribute('data-tab');
+        switchSettingsTab(tab);
+        if (tab === 'targets') {
+          loadTargets().catch(function () {});
+          loadDeliveries().catch(function () {});
+        }
+      }
     });
     els.cfgForm.addEventListener('submit', saveConfig);
     els.btnAddAccount.addEventListener('click', function () { openAccountForm(null); });
@@ -1098,7 +1357,10 @@
     els.accountForm.addEventListener('submit', saveAccount);
     els.btnCancelAccount.addEventListener('click', closeAccountForm);
     els.accMode.addEventListener('change', applyAccountModeVisibility);
-    els.accConnector.addEventListener('change', applyAccountModeVisibility);
+    els.accConnector.addEventListener('change', function () {
+      applyAccountModeVisibility();
+      renderAccountSchema(els.accConnector.value, {});
+    });
     els.btnAddIntegration.addEventListener('click', function () { openIntegrationForm(null); });
     els.integrationsList.addEventListener('click', onIntegrationListClick);
     els.integrationForm.addEventListener('submit', saveIntegration);
@@ -1108,6 +1370,19 @@
       var item = findIntegration(name);
       fillIntegrationForm(item);
     });
+    if (els.btnAddTarget) {
+      els.btnAddTarget.addEventListener('click', function () { openTargetForm(null); });
+      els.targetsList.addEventListener('click', onTargetListClick);
+      els.targetForm.addEventListener('submit', saveTarget);
+      els.btnCancelTarget.addEventListener('click', closeTargetForm);
+      els.targetIntegration.addEventListener('change', function () {
+        renderTargetSchema(els.targetIntegration.value, {});
+      });
+      els.btnRefreshDeliveries.addEventListener('click', function () {
+        loadTargets().catch(function () {});
+        loadDeliveries().catch(function () {});
+      });
+    }
     els.pwdForm.addEventListener('submit', savePwd);
   }
 
@@ -1178,6 +1453,8 @@
       els.accConnector.appendChild(fallback);
     }
     state.connectors = connectors || [];
+    state.connectorMeta = connectors || [];
+    state.dimensions = Array.isArray(meta.dimensions) ? meta.dimensions : [];
     if (meta.connector_credential_modes) {
       state.credentialModeMap = meta.connector_credential_modes;
     }
@@ -1390,6 +1667,93 @@
     els.accModeToken.hidden = !(mode === 'token' || mode === 'token_env');
   }
 
+  function accountSchemaFor(connector) {
+    var meta = connectorMeta(connector);
+    return schemaFieldList(meta && meta.config_schema);
+  }
+
+  function accountSchemaValues(acc) {
+    var values = {};
+    if (!acc) return values;
+    Object.keys(acc).forEach(function (k) {
+      if (k !== 'options' && k !== 'meta') values[k] = acc[k];
+    });
+    if (acc.options && typeof acc.options === 'object') {
+      Object.keys(acc.options).forEach(function (k) { values[k] = acc.options[k]; });
+    }
+    return values;
+  }
+
+  function connectorDimensionsFor(connector) {
+    var meta = connectorMeta(connector) || {};
+    if (meta.supports_dimensions === false) return [];
+    var dims = meta.dimension_catalog || meta.dimensions || [];
+    if (!Array.isArray(dims)) dims = [];
+    var out = [];
+    dims.forEach(function (d) {
+      if (typeof d === 'string') out.push({ code: d, name: d });
+      else if (d && d.code) out.push({ code: d.code, name: d.name || d.code });
+    });
+    return out;
+  }
+
+  function renderAccountCollectGranularity(connector, selected) {
+    if (!els.accCollectGranularity) return;
+    var meta = connectorMeta(connector) || {};
+    var caps = meta.capabilities || {};
+    var grans = (Array.isArray(caps.granularities) && caps.granularities.length)
+      ? caps.granularities : ['DAY', 'MONTH'];
+    var current = selected !== undefined
+      ? String(selected || '')
+      : (els.accCollectGranularity.value || '');
+    els.accCollectGranularity.innerHTML = '';
+    var auto = document.createElement('option');
+    auto.value = '';
+    auto.textContent = '跟随全局默认';
+    els.accCollectGranularity.appendChild(auto);
+    grans.forEach(function (g) {
+      var opt = document.createElement('option');
+      opt.value = g;
+      opt.textContent = '按' + (g === 'MONTH' ? '月' : '天') + ' (' + g + ')';
+      els.accCollectGranularity.appendChild(opt);
+    });
+    els.accCollectGranularity.value = grans.indexOf(current) >= 0 ? current : '';
+  }
+
+  function renderAccountCollectDimensions(connector, selected) {
+    if (!els.accCollectDimensions) return;
+    var chosen = {};
+    (selected || []).forEach(function (c) { chosen[c] = true; });
+    els.accCollectDimensions.innerHTML = '';
+    var dims = connectorDimensionsFor(connector);
+    if (!dims.length) {
+      els.accCollectDimensions.innerHTML = '<span class="settings-form__hint">该连接器不支持维度分组</span>';
+      return;
+    }
+    dims.forEach(function (d) {
+      var label = document.createElement('label');
+      label.className = 'checks__item';
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = d.code;
+      cb.setAttribute('data-collect-dimension', '1');
+      cb.checked = !!chosen[d.code];
+      label.appendChild(cb);
+      var text = document.createElement('span');
+      text.textContent = d.name || d.code;
+      label.appendChild(text);
+      els.accCollectDimensions.appendChild(label);
+    });
+  }
+
+  function renderAccountSchema(connector, values) {
+    var schema = accountSchemaFor(connector);
+    // region 已有专用输入框；endpoint 等其余 schema 字段统一动态渲染。
+    renderSchemaForm(els.accSchema, schema, values || {}, ['region']);
+    renderAccountCollectGranularity(connector, values && values.collect_granularity);
+    renderAccountCollectDimensions(connector, (values && values.collect_dimensions) || []);
+  }
+
   function openAccountForm(acc) {
     state.editingAccount = acc ? acc.name : null;
     els.accountForm.hidden = false;
@@ -1423,6 +1787,7 @@
     fillInput(els.accApiKey, acc ? acc.api_key : '');
     fillInput(els.accTokenEnvName, acc ? acc.token_env : '');
     fillInput(els.accTokenValue, acc ? acc.token : '');
+    renderAccountSchema(connector, accountSchemaValues(acc));
     applyAccountModeVisibility(desiredMode);
   }
 
@@ -1435,9 +1800,24 @@
 
   function saveAccount(e) {
     e.preventDefault();
+    var connector = els.accConnector.value || 'aliyun_bailian';
+    var schemaValues = {};
+    try {
+      schemaValues = collectSchemaForm(els.accSchema, accountSchemaFor(connector));
+    } catch (err) {
+      showError(err.message);
+      return;
+    }
+    var collectDims = [];
+    if (els.accCollectDimensions) {
+      var boxes = els.accCollectDimensions.querySelectorAll('input[data-collect-dimension]');
+      Array.prototype.forEach.call(boxes, function (cb) {
+        if (cb.checked) collectDims.push(cb.value);
+      });
+    }
     var payload = {
       name: valOf(els.accName),
-      connector: els.accConnector.value || 'aliyun_bailian',
+      connector: connector,
       description: valOf(els.accDescription),
       region: valOf(els.accRegion),
       credential_mode: els.accMode.value,
@@ -1456,8 +1836,12 @@
       profile_name: valOf(els.accProfileName),
       api_key_env: valOf(els.accApiKeyEnv),
       api_key: valOf(els.accApiKey),
-      token: valOf(els.accTokenValue)
+      token: valOf(els.accTokenValue),
+      collect_granularity: valOf(els.accCollectGranularity),
+      collect_dimensions: collectDims,
+      options: schemaValues
     };
+    Object.keys(schemaValues).forEach(function (k) { payload[k] = schemaValues[k]; });
     if (!payload.name) {
       showError('请填写账号名');
       return;
@@ -1508,9 +1892,41 @@
     return name;
   }
 
+  function integrationMeta(name) {
+    var items = state.integrationsMeta || [];
+    for (var i = 0; i < items.length; i++) {
+      if (items[i] && items[i].name === name) return items[i];
+    }
+    return null;
+  }
+
+  function integrationSchemaFor(name) {
+    var meta = integrationMeta(name);
+    return schemaFieldList(meta && meta.config_schema);
+  }
+
   function integrationDetailText(name, s) {
     s = s || {};
     var bits = [];
+    var schema = integrationSchemaFor(name);
+    if (schema.length) {
+      schema.forEach(function (item) {
+        var val = s[item.key];
+        var envVal = s[item.key + '_env'];
+        if (item.type === 'secret') {
+          if (envVal) bits.push((item.label || item.key) + '：环境变量 ' + envVal);
+          else if (val) bits.push((item.label || item.key) + '：已配置（脱敏）');
+        } else if (val !== undefined && val !== null && val !== '' &&
+                   !(Array.isArray(val) && !val.length) &&
+                   !(typeof val === 'object' && !Array.isArray(val) && !Object.keys(val).length)) {
+          var shown = (typeof val === 'object') ? JSON.stringify(val) : String(val);
+          if (shown.length > 60) shown = shown.slice(0, 57) + '...';
+          bits.push((item.label || item.key) + '：' + shown);
+        }
+      });
+      if (!bits.length) bits.push('使用默认配置');
+      return bits.join('　');
+    }
     if (s.path) bits.push('路径：' + s.path);
     if (s.url) bits.push('URL：' + s.url);
     if (s.token_env) bits.push('Token 环境变量：' + s.token_env);
@@ -1575,18 +1991,9 @@
 
   function fillIntegrationForm(item) {
     item = item || {};
-    fillInput(els.integrationEnabled, '');
     els.integrationEnabled.checked = item.enabled !== false;
-    fillInput(els.integrationPath, item.path || '');
-    fillInput(els.integrationMarkdownPath, item.markdown_path || '');
-    fillInput(els.integrationUrl, item.url || '');
-    fillInput(els.integrationTimeout, item.timeout != null ? item.timeout : '');
-    fillInput(els.integrationTokenEnv, item.token_env || '');
-    fillInput(els.integrationApiKeyEnv, item.api_key_env || '');
-    fillInput(els.integrationToken, item.token || '');
-    fillInput(els.integrationApiKey, item.api_key || '');
-    fillInput(els.integrationSheet, item.sheet || '');
-    fillInput(els.integrationCostCenter, item.cost_center || '');
+    var name = item.name || els.integrationName.value;
+    renderSchemaForm(els.integrationSchema, integrationSchemaFor(name), item, []);
   }
 
   function openIntegrationForm(item) {
@@ -1621,25 +2028,14 @@
       return;
     }
     var payload = { name: name, enabled: !!els.integrationEnabled.checked };
-    var mapping = [
-      [els.integrationPath, 'path'],
-      [els.integrationMarkdownPath, 'markdown_path'],
-      [els.integrationUrl, 'url'],
-      [els.integrationTokenEnv, 'token_env'],
-      [els.integrationApiKeyEnv, 'api_key_env'],
-      [els.integrationSheet, 'sheet'],
-      [els.integrationCostCenter, 'cost_center']
-    ];
-    mapping.forEach(function (pair) {
-      var v = valOf(pair[0]);
-      if (v !== '') payload[pair[1]] = v;
-    });
-    var timeoutVal = valOf(els.integrationTimeout);
-    if (timeoutVal !== '') payload.timeout = Number(timeoutVal);
-    var tokenVal = valOf(els.integrationToken);
-    if (tokenVal !== '') payload.token = tokenVal;
-    var apiKeyVal = valOf(els.integrationApiKey);
-    if (apiKeyVal !== '') payload.api_key = apiKeyVal;
+    var schemaValues;
+    try {
+      schemaValues = collectSchemaForm(els.integrationSchema, integrationSchemaFor(name));
+    } catch (err) {
+      showError(err.message);
+      return;
+    }
+    Object.keys(schemaValues).forEach(function (k) { payload[k] = schemaValues[k]; });
     busy(els.btnSaveIntegration, true);
     apiFetch(API_BASE + '/settings/integrations', { method: 'POST', body: payload })
       .then(function (data) {
@@ -1651,6 +2047,238 @@
       })
       .catch(function (err) { showError(err.message); })
       .then(function () { busy(els.btnSaveIntegration, false); });
+  }
+
+  /* 财务目标（多实例下游出口）管理 */
+
+  function csvList(text) {
+    return String(text || '').split(',').map(function (x) { return x.trim(); })
+      .filter(function (x) { return x !== ''; });
+  }
+
+  function targetScopeText(t) {
+    var bits = [];
+    var scope = (t && t.scope) || {};
+    if (scope.accounts && scope.accounts.length) bits.push('账号:' + scope.accounts.join('/'));
+    if (scope.vendors && scope.vendors.length) bits.push('供应商:' + scope.vendors.join('/'));
+    if (scope.categories && scope.categories.length) bits.push('分类:' + scope.categories.join('/'));
+    if (scope.granularity) bits.push('粒度:' + scope.granularity);
+    bits.push('记录:' + (scope.record_type === '' ? 'all' : (scope.record_type || 'detail')));
+    return bits.join('　');
+  }
+
+  function loadTargets() {
+    if (!els.targetsList) return Promise.resolve();
+    return apiFetch(API_BASE + '/targets').then(function (data) {
+      state.targetsData = data;
+      state.targets = Array.isArray(data.targets) ? data.targets : [];
+      if (data.meta && Array.isArray(data.meta.integrations)) {
+        state.integrationsMeta = data.meta.integrations;
+      }
+      renderTargets(data);
+    }).catch(function (err) { showError(err.message); });
+  }
+
+  function renderTargets(data) {
+    if (!els.targetsList) return;
+    var items = (data && Array.isArray(data.targets)) ? data.targets : (state.targets || []);
+    state.targets = items;
+    if (els.targetsHint) {
+      var file = data && data.meta && data.meta.targets_file;
+      els.targetsHint.textContent = file
+        ? ('目标文件：' + file + '（按 target_id 独立幂等）')
+        : '配置 targets.json 中的多实例财务出口目标。';
+    }
+    if (!items.length) {
+      els.targetsList.innerHTML =
+        '<p class="settings-form__hint">还没有财务目标，点上方「+ 新增财务目标」添加。</p>';
+      return;
+    }
+    var html = '';
+    items.forEach(function (t) {
+      var id = t.id || t.target_id || '';
+      var integration = t.integration || '';
+      var mode = (integrationMeta(integration) || {}).delivery_mode || 'append';
+      var disabled = (t.enabled === false) ? '' : ' badge--ok';
+      var pushDisabled = (t.enabled === false)
+        ? ' disabled title="目标已停用"' : '';
+      html += '<div class="card-item">' +
+        '<div class="card-item__head">' +
+        '<span class="card-item__name">' + escapeHtml(t.name || id) + '</span>' +
+        '<span class="badge">' + escapeHtml(id) + '</span>' +
+        '<span class="badge">' + escapeHtml(integrationLabel(integration)) + '</span>' +
+        '<span class="badge">' + escapeHtml(mode) + '</span>' +
+        '<span class="badge' + disabled + '">' + (t.enabled === false ? '停用' : '启用') + '</span>' +
+        '</div>' +
+        '<div class="card-item__meta">' +
+        escapeHtml(targetScopeText(t)) + '<br>' +
+        escapeHtml(integrationDetailText(integration, t.options || {})) +
+        '</div>' +
+        '<div class="card-item__actions">' +
+        '<button type="button" class="btn btn--sm" data-action="edit" data-id="' + escapeHtml(id) + '">编辑</button>' +
+        '<button type="button" class="btn btn--sm btn--primary" data-action="push" data-id="' + escapeHtml(id) + '"' + pushDisabled + '>立即推送</button>' +
+        '<button type="button" class="btn btn--sm btn--danger" data-action="delete" data-id="' + escapeHtml(id) + '">删除</button>' +
+        '</div></div>';
+    });
+    els.targetsList.innerHTML = html;
+  }
+
+  function findTarget(id) {
+    var items = (state.targetsData && state.targetsData.targets) || state.targets || [];
+    for (var i = 0; i < items.length; i++) {
+      if ((items[i].id || items[i].target_id) === id) return items[i];
+    }
+    return null;
+  }
+
+  function renderTargetSchema(integration, values) {
+    renderSchemaForm(els.targetSchema, integrationSchemaFor(integration), values || {}, []);
+  }
+
+  function openTargetForm(t) {
+    if (!els.targetForm) return;
+    state.editingTarget = t ? (t.id || t.target_id) : null;
+    els.targetForm.hidden = false;
+    els.targetFormTitle.textContent = t
+      ? ('编辑财务目标：' + (t.name || t.id))
+      : '新增财务目标';
+    els.targetId.value = t ? (t.id || t.target_id || '') : '';
+    els.targetId.readOnly = !!t;
+    els.targetName.value = t ? (t.name || '') : '';
+    els.targetEnabled.checked = t ? (t.enabled !== false) : true;
+    els.targetIntegration.innerHTML = '';
+    (state.integrationsMeta || []).forEach(function (it) {
+      var opt = document.createElement('option');
+      opt.value = it.name;
+      opt.textContent = (it.label || it.name) + ' (' + it.name + ')';
+      els.targetIntegration.appendChild(opt);
+    });
+    if (t && t.integration) els.targetIntegration.value = t.integration;
+    var scope = (t && t.scope) || {};
+    els.targetScopeAccounts.value = (scope.accounts || []).join(', ');
+    els.targetScopeVendors.value = (scope.vendors || []).join(', ');
+    els.targetScopeCategories.value = (scope.categories || []).join(', ');
+    els.targetScopeGranularity.value = scope.granularity || '';
+    els.targetScopeRecordType.value = (scope.record_type === '' || scope.record_type === 'all')
+      ? 'all' : (scope.record_type || 'detail');
+    renderTargetSchema(els.targetIntegration.value || '', (t && t.options) || {});
+    els.targetFormHint.textContent = '敏感字段保持掩码表示不修改；留空表示不启用该配置';
+  }
+
+  function closeTargetForm() {
+    if (!els.targetForm) return;
+    state.editingTarget = null;
+    els.targetForm.hidden = true;
+    els.targetForm.reset();
+    els.targetId.readOnly = false;
+  }
+
+  function saveTarget(e) {
+    e.preventDefault();
+    var id = valOf(els.targetId);
+    var integration = els.targetIntegration.value;
+    if (!id) {
+      showError('请填写目标 id');
+      return;
+    }
+    if (!integration) {
+      showError('请选择业务出口');
+      return;
+    }
+    var schemaValues;
+    try {
+      schemaValues = collectSchemaForm(els.targetSchema, integrationSchemaFor(integration));
+    } catch (err) {
+      showError(err.message);
+      return;
+    }
+    var payload = {
+      name: valOf(els.targetName) || id,
+      integration: integration,
+      enabled: !!els.targetEnabled.checked,
+      scope: {
+        accounts: csvList(els.targetScopeAccounts.value),
+        vendors: csvList(els.targetScopeVendors.value),
+        categories: csvList(els.targetScopeCategories.value),
+        granularity: els.targetScopeGranularity.value || '',
+        record_type: els.targetScopeRecordType.value === 'all' ? '' : els.targetScopeRecordType.value
+      },
+      options: schemaValues
+    };
+    busy(els.btnSaveTarget, true);
+    apiFetch(API_BASE + '/targets/' + encodeURIComponent(id), { method: 'PUT', body: payload })
+      .then(function (data) {
+        state.targetsData = data;
+        renderTargets(data);
+        closeTargetForm();
+        showToast('财务目标已保存 ✅');
+        loadDeliveries().catch(function () {});
+      })
+      .catch(function (err) { showError(err.message); })
+      .then(function () { busy(els.btnSaveTarget, false); });
+  }
+
+  function pushTargetById(id) {
+    showToast('正在推送到目标 ' + id + '…');
+    apiFetch(API_BASE + '/targets/' + encodeURIComponent(id) + '/push', {
+      method: 'POST', body: { dry_run: false, force: false }
+    }).then(function (data) {
+      showToast('推送完成：投递 ' + (data.count || 0) + ' 条，跳过 ' + (data.skipped || 0) + ' 条');
+      loadTargets().catch(function () {});
+      loadDeliveries().catch(function () {});
+    }).catch(function (err) {
+      showError(err.message);
+      loadDeliveries().catch(function () {});
+    });
+  }
+
+  function onTargetListClick(e) {
+    var btn = e.target.closest('button[data-action]');
+    if (!btn) return;
+    var id = btn.getAttribute('data-id');
+    var action = btn.getAttribute('data-action');
+    if (action === 'edit') {
+      openTargetForm(findTarget(id));
+    } else if (action === 'push') {
+      pushTargetById(id);
+    } else if (action === 'delete') {
+      if (!window.confirm('确定删除财务目标「' + id + '」吗？')) return;
+      apiFetch(API_BASE + '/targets/' + encodeURIComponent(id), { method: 'DELETE' })
+        .then(function (data) {
+          state.targetsData = data;
+          renderTargets(data);
+          showToast('财务目标已删除');
+          loadDeliveries().catch(function () {});
+        })
+        .catch(function (err) { showError(err.message); });
+    }
+  }
+
+  function loadDeliveries() {
+    if (!els.deliveriesList) return Promise.resolve();
+    return apiFetch(API_BASE + '/deliveries?limit=100').then(function (data) {
+      var items = Array.isArray(data.items) ? data.items : [];
+      if (!items.length) {
+        els.deliveriesList.innerHTML = '<div class="check-results__msg">暂无投递记录</div>';
+        return;
+      }
+      var html = '';
+      items.forEach(function (it) {
+        var ok = it.status === 'ok';
+        html += '<div class="check-results__row">' +
+          '<span class="badge ' + (ok ? 'badge--ok' : 'badge--danger') + '">' +
+          (ok ? '成功' : '失败') + '</span>' +
+          '<span class="check-results__name">' + escapeHtml(it.target_id || '') + '</span>' +
+          '<span class="badge">' + escapeHtml(it.integration || '') + '</span>' +
+          '<span class="check-results__msg">key=' + escapeHtml(String(it.dedup_key || '').slice(0, 12)) +
+          '　' + escapeHtml(it.delivered_at || '') +
+          (it.message ? '　' + escapeHtml(it.message) : '') + '</span>' +
+          '</div>';
+      });
+      els.deliveriesList.innerHTML = html;
+    }).catch(function (err) {
+      els.deliveriesList.textContent = '加载投递记录失败：' + err.message;
+    });
   }
 
   /* 修改登录密码 */

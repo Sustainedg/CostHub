@@ -8,8 +8,11 @@
   * :func:`apply_migrations` 幂等执行未应用的迁移，返回当前结构版本。
 
 v1 负责当前基础结构（费用、采集日志、归档、对账、异常、认证）以及旧库缺列 /
-旧归档唯一索引的补齐。后续新增结构（如 Phase 2 的事实表与快照字段）以 v2、v3
-追加到 :data:`MIGRATIONS`，不在 ``db.py`` 里另写一套迁移逻辑。
+旧归档唯一索引的补齐。后续新增结构以 v2、v3 追加到 :data:`MIGRATIONS`，
+不在 ``db.py`` 里另写一套迁移逻辑：
+
+  * v2：Phase 2 的事实分表与费用主表快照列；
+  * v3：Phase 4 的下游目标投递幂等账本（``deliveries``）。
 """
 
 from __future__ import annotations
@@ -312,6 +315,34 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
     )
 
 
+#: Phase 4：下游财务目标的投递幂等账本。
+DELIVERIES_TABLES = """
+CREATE TABLE IF NOT EXISTS deliveries (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    target_id     TEXT NOT NULL,
+    integration   TEXT NOT NULL,
+    dedup_key     TEXT NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'ok',
+    external_id   TEXT NOT NULL DEFAULT '',
+    message       TEXT NOT NULL DEFAULT '',
+    delivered_at  TEXT NOT NULL DEFAULT ''
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_deliveries_target_key
+    ON deliveries(target_id, dedup_key);
+CREATE INDEX IF NOT EXISTS idx_deliveries_target_status
+    ON deliveries(target_id, status, delivered_at);
+"""
+
+
+def _migrate_v3(conn: sqlite3.Connection) -> None:
+    """v3：多目标投递幂等账本（按 ``target_id`` 隔离）。
+
+    表与索引全部用 ``IF NOT EXISTS``，空库初始化、v2 旧库升级和重复迁移都幂等。
+    """
+    conn.executescript(DELIVERIES_TABLES)
+
+
 #: 有序迁移列表：``(版本, 说明, 迁移函数)``。版本必须单调递增。
 MIGRATIONS: List[Tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (
@@ -323,6 +354,11 @@ MIGRATIONS: List[Tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
         2,
         "多厂商事实类型分表（usage_facts / balance_snapshots）与接入点、快照账本列",
         _migrate_v2,
+    ),
+    (
+        3,
+        "下游多目标投递幂等账本（deliveries）",
+        _migrate_v3,
     ),
 ]
 
@@ -379,6 +415,7 @@ __all__ = [
     "COLUMN_UPGRADES",
     "FACT_TABLES",
     "EXPENSE_V2_COLUMNS",
+    "DELIVERIES_TABLES",
     "MIGRATIONS",
     "apply_migrations",
     "current_version",

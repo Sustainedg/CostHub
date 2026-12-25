@@ -35,12 +35,15 @@ from ..normalization.pipeline import Normalizer
 from ..normalization.rules import NormalizationRules
 from .db import (
     count_expenses,
+    delivered_keys as db_delivered_keys,
     finish_run,
+    list_deliveries as db_list_deliveries,
     list_anomalies,
     list_archives,
     list_reconciliations,
     log_run,
     open_db,
+    record_deliveries as db_record_deliveries,
     record_anomaly,
     record_reconciliation,
     update_run,
@@ -391,6 +394,30 @@ class ExpenseHub:
     def reconciliations(self, limit: int = 200) -> List[Dict[str, Any]]:
         """最近的对账结果。"""
         return list_reconciliations(self.conn, limit=limit)
+
+    # ------------------------------------------------------------------ #
+    # 投递幂等账本（Phase 4：按财务目标隔离）
+    # ------------------------------------------------------------------ #
+    def delivered_keys(self, target_id: str) -> set:
+        """某财务目标已成功投递的 ``dedup_key`` 集合（只含 ``status='ok'``）。"""
+        return db_delivered_keys(self.conn, target_id)
+
+    def record_deliveries(
+        self, target_id: str, integration: str, rows: Iterable[Any]
+    ) -> Dict[str, int]:
+        """批量记录某目标的投递结果（按 ``(target_id, dedup_key)`` 幂等 upsert）。"""
+        return db_record_deliveries(self.conn, target_id, integration, rows)
+
+    def list_deliveries(
+        self,
+        target_id: Optional[str] = None,
+        status: Optional[str] = None,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        """查询投递日志（可按目标 / 状态过滤，最新优先）。"""
+        return db_list_deliveries(
+            self.conn, target_id=target_id, status=status, limit=limit
+        )
 
     def stats(self) -> Dict[str, Any]:
         """库内行数统计与基础配置（``/api/meta`` 等用）。"""

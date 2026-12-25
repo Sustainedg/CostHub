@@ -263,6 +263,7 @@
       <nav class="settings__nav" id="settings-tabs" aria-label="设置分类">
         <button type="button" class="settings__tab is-active" data-tab="config">采集与存储</button>
         <button type="button" class="settings__tab" data-tab="accounts">账号</button>
+        <button type="button" class="settings__tab" data-tab="targets">财务目标</button>
         <button type="button" class="settings__tab" data-tab="integrations">业务出口</button>
         <button type="button" class="settings__tab" data-tab="security">安全</button>
       </nav>
@@ -466,12 +467,109 @@
                 <input class="field__control" id="acc-token-value" type="password" autocomplete="off">
               </label>
             </div>
+            <div class="settings-block">
+              <h4 class="subform__subtitle">连接器专属参数（按 config_schema 自动生成）</h4>
+              <div id="acc-schema" class="form-grid schema-form"></div>
+              <div class="form-grid">
+                <label class="field">
+                  <span class="field__label">账号默认采集粒度</span>
+                  <select class="field__control" id="acc-collect-granularity">
+                    <option value="">跟随全局默认</option>
+                    <option value="DAY">按天 (DAY)</option>
+                    <option value="MONTH">按月 (MONTH)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="field">
+                <span class="field__label">账号默认采集维度（留空跟随连接器默认）</span>
+                <div class="checks" id="acc-collect-dimensions"></div>
+              </div>
+            </div>
             <div class="settings-form__actions">
               <button type="submit" class="btn btn--primary" id="btn-save-account">保存账号</button>
               <button type="button" class="btn" id="btn-cancel-account">取消</button>
               <span class="settings-form__hint" id="account-form-hint"></span>
             </div>
           </form>
+        </section>
+
+        <!-- 财务目标（多实例下游出口） -->
+        <section class="settings__panel" data-panel="targets" hidden>
+          <div class="settings-toolbar">
+            <button type="button" class="btn btn--primary" id="btn-add-target">+ 新增财务目标</button>
+            <button type="button" class="btn" id="btn-refresh-deliveries">刷新投递记录</button>
+            <span class="settings-form__hint" id="targets-hint">配置 targets.json 中的多实例财务出口目标（按目标隔离幂等账本）。</span>
+          </div>
+          <div id="targets-list" class="cards"></div>
+
+          <form id="target-form" class="subform" hidden novalidate>
+            <h3 class="subform__title" id="target-form-title">新增财务目标</h3>
+            <div class="form-grid">
+              <label class="field">
+                <span class="field__label">目标 id（唯一标识）</span>
+                <input class="field__control" id="target-id" placeholder="如 kingdee_cn">
+              </label>
+              <label class="field">
+                <span class="field__label">名称</span>
+                <input class="field__control" id="target-name" placeholder="如 国内主体-金蝶凭证">
+              </label>
+              <label class="field">
+                <span class="field__label">业务出口</span>
+                <select class="field__control" id="target-integration"></select>
+              </label>
+              <label class="field field--check">
+                <span class="field__label">启用</span>
+                <input type="checkbox" id="target-enabled" checked>
+              </label>
+            </div>
+            <div class="settings-block">
+              <h4 class="subform__subtitle">筛选范围（scope）</h4>
+              <div class="form-grid">
+                <label class="field">
+                  <span class="field__label">账号（逗号分隔，留空=全部）</span>
+                  <input class="field__control" id="target-scope-accounts" placeholder="prod, oa">
+                </label>
+                <label class="field">
+                  <span class="field__label">供应商（逗号分隔，留空=全部）</span>
+                  <input class="field__control" id="target-scope-vendors" placeholder="openai, aws">
+                </label>
+                <label class="field">
+                  <span class="field__label">费用分类（逗号分隔，留空=全部）</span>
+                  <input class="field__control" id="target-scope-categories" placeholder="ai_inference">
+                </label>
+                <label class="field">
+                  <span class="field__label">粒度</span>
+                  <select class="field__control" id="target-scope-granularity">
+                    <option value="">不限制（DAY/MONTH 分离输出）</option>
+                    <option value="DAY">按天 (DAY)</option>
+                    <option value="MONTH">按月 (MONTH)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field__label">记录类型</span>
+                  <select class="field__control" id="target-scope-record-type">
+                    <option value="detail">明细 (detail)</option>
+                    <option value="total">合计 (total)</option>
+                    <option value="all">全部 (detail + total)</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <div class="settings-block">
+              <h4 class="subform__subtitle">出口专属配置（按 config_schema 自动生成）</h4>
+              <div id="target-schema" class="form-grid schema-form"></div>
+            </div>
+            <div class="settings-form__actions">
+              <button type="submit" class="btn btn--primary" id="btn-save-target">保存财务目标</button>
+              <button type="button" class="btn" id="btn-cancel-target">取消</button>
+              <span class="settings-form__hint" id="target-form-hint"></span>
+            </div>
+          </form>
+
+          <div class="settings-block">
+            <h4 class="subform__subtitle">投递记录</h4>
+            <div id="deliveries-list" class="check-results"></div>
+          </div>
         </section>
 
         <!-- 业务出口 -->
@@ -493,47 +591,8 @@
                 <span class="field__label">启用</span>
                 <input type="checkbox" id="integration-enabled">
               </label>
-              <label class="field">
-                <span class="field__label">文件路径 (path)</span>
-                <input class="field__control" id="integration-path" placeholder="out/costhub.xlsx">
-              </label>
-              <label class="field">
-                <span class="field__label">Markdown 路径 (markdown_path)</span>
-                <input class="field__control" id="integration-markdown-path" placeholder="out/analytics.md">
-              </label>
-              <label class="field">
-                <span class="field__label">URL（webhook 推送）</span>
-                <input class="field__control" id="integration-url" placeholder="https://your-accounting-system/api/costs">
-              </label>
-              <label class="field">
-                <span class="field__label">超时秒数（1~300）</span>
-                <input class="field__control" id="integration-timeout" type="number" min="1" max="300" placeholder="30">
-              </label>
-              <label class="field">
-                <span class="field__label">Token 环境变量名 (token_env)</span>
-                <input class="field__control" id="integration-token-env" placeholder="MY_API_TOKEN">
-              </label>
-              <label class="field">
-                <span class="field__label">API Key 环境变量名 (api_key_env)</span>
-                <input class="field__control" id="integration-api-key-env" placeholder="MY_API_KEY">
-              </label>
-              <label class="field">
-                <span class="field__label">Token（明文，保持掩码表示不修改）</span>
-                <input class="field__control" id="integration-token" type="password" autocomplete="off">
-              </label>
-              <label class="field">
-                <span class="field__label">API Key（明文，保持掩码表示不修改）</span>
-                <input class="field__control" id="integration-api-key" type="password" autocomplete="off">
-              </label>
-              <label class="field">
-                <span class="field__label">Sheet 名称</span>
-                <input class="field__control" id="integration-sheet" placeholder="费用明细">
-              </label>
-              <label class="field">
-                <span class="field__label">成本中心 / 部门</span>
-                <input class="field__control" id="integration-cost-center" placeholder="可选">
-              </label>
             </div>
+            <div id="integration-schema" class="form-grid schema-form"></div>
             <div class="settings-form__actions">
               <button type="submit" class="btn btn--primary" id="btn-save-integration">保存业务出口</button>
               <button type="button" class="btn" id="btn-cancel-integration">取消</button>

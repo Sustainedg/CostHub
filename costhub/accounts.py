@@ -64,7 +64,10 @@ from .core.errors import CostHubError, CredentialError
 DEFAULT_ACCOUNTS_FILE = "accounts.json"
 
 # 账号配置里的元字段，不透传给连接器 options
-RESERVED_ACCOUNT_KEYS = {"description", "connector"}
+RESERVED_ACCOUNT_KEYS = {
+    "description", "connector", "options",
+    "collect_granularity", "collect_dimensions",
+}
 # 凭证字段（由连接器自己的 resolve_credentials 解析），不会透传给 options
 CREDENTIAL_KEYS = {
     "api_key",

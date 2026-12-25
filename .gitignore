@@ -1,5 +1,6 @@
 # 账号与密钥：绝对不要提交
 accounts.json
+targets.json
 *.credentials.json
 .env
 .env.*

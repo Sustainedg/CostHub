@@ -25,6 +25,11 @@ from ..core.models import (
     GRANULARITIES,
     normalize_dimensions,
 )
+from ..core.plugins import (
+    mask_config_by_schema,
+    schema_fields,
+    validate_config_schema,
+)
 from ..integrations import INTEGRATIONS, list_integrations
 
 MASK = "••••••"
@@ -290,6 +295,99 @@ def _account_mode(spec: Dict[str, Any], connector: str = "") -> str:
     return "none"
 
 
+def _connector_schema(connector: str) -> List[Dict[str, Any]]:
+    """取连接器声明的 config_schema（未知连接器返回空列表）。"""
+    try:
+        cls = get_connector_class(connector) if connector else None
+    except Exception:  # noqa: BLE001
+        cls = None
+    return list(getattr(cls, "config_schema", None) or [])
+
+
+def _connector_meta_view(name: str) -> Dict[str, Any]:
+    """连接器元信息视图（与 /api/meta 同构，不含任何密钥）。"""
+    try:
+        cls = get_connector_class(name)
+    except Exception:  # noqa: BLE001
+        return {"name": name, "label": name, "config_schema": [], "capabilities": {}}
+    if hasattr(cls, "metadata"):
+        return cls.metadata()
+    return {
+        "name": name,
+        "label": getattr(cls, "label", name),
+        "config_schema": list(getattr(cls, "config_schema", None) or []),
+        "capabilities": dict(getattr(cls, "capabilities", None) or {}),
+    }
+
+
+def _integration_meta_view(name: str) -> Dict[str, Any]:
+    """业务出口元信息视图（含 config_schema / delivery_mode）。"""
+    try:
+        cls = INTEGRATIONS.get(name)
+    except Exception:  # noqa: BLE001
+        return {
+            "name": name,
+            "label": name,
+            "type": name,
+            "required_options": [],
+            "config_schema": [],
+            "delivery_mode": "append",
+        }
+    if hasattr(cls, "metadata"):
+        return cls.metadata()
+    return {
+        "name": name,
+        "label": getattr(cls, "label", name),
+        "type": name,
+        "required_options": list(getattr(cls, "required_options", None) or []),
+        "config_schema": list(getattr(cls, "config_schema", None) or []),
+        "delivery_mode": str(getattr(cls, "delivery_mode", "append") or "append"),
+    }
+
+
+def _schema_inputs_from_payload(
+    schema: List[Dict[str, Any]], payload: Dict[str, Any]
+) -> Dict[str, Any]:
+    """收集请求体里属于 schema 字段的值（options 嵌套与顶层都接受）。"""
+    nested = payload.get("options")
+    out: Dict[str, Any] = (
+        dict(nested) if isinstance(nested, dict) else {}
+    )
+    for item in schema_fields(schema):
+        key = item.key
+        if key not in out and key in payload and payload[key] is not None:
+            out[key] = payload[key]
+        if item.type == "secret" and item.env_fallback:
+            env_key = f"{key}_env"
+            if env_key not in out and env_key in payload and payload[env_key] is not None:
+                out[env_key] = payload[env_key]
+    return out
+
+
+def _validate_schema_values(
+    schema: List[Dict[str, Any]],
+    payload: Dict[str, Any],
+    old_values: Dict[str, Any],
+) -> Dict[str, Any]:
+    """按 schema 校验请求体里出现的字段（不强制注入未提交的默认值）。"""
+    if not schema:
+        return {}
+    inputs = _schema_inputs_from_payload(schema, payload)
+    present = set(inputs) | set(old_values)
+    subset: List[Dict[str, Any]] = []
+    for item in schema_fields(schema):
+        env_key = f"{item.key}_env"
+        if (
+            item.key in present
+            or (item.type == "secret" and item.env_fallback and env_key in present)
+        ):
+            subset.append(item.to_dict())
+    if not subset:
+        return {}
+    validated = validate_config_schema(subset, inputs, old=old_values, mask=MASK)
+    return validated
+
+
 def _mask_account(
     name: str, spec: Dict[str, Any], default_name: Optional[str]
 ) -> Dict[str, Any]:
@@ -319,6 +417,47 @@ def _mask_account(
         out[key] = MASK if spec.get(key) else ""
     out["access_key_id_set"] = bool(spec.get("access_key_id"))
     out["access_key_secret_set"] = bool(spec.get("access_key_secret"))
+    # 采集偏好（账号级覆盖）
+    out["collect_granularity"] = str(spec.get("collect_granularity") or "")
+    dims = spec.get("collect_dimensions")
+    out["collect_dimensions"] = list(dims) if isinstance(dims, (list, tuple)) else []
+    # 连接器 config_schema 声明的专属参数：顶层与 options 两种存放都兼容
+    schema = _connector_schema(connector)
+    old_options = spec.get("options") if isinstance(spec.get("options"), dict) else {}
+    options_view: Dict[str, Any] = {}
+    if schema:
+        fields = schema_fields(schema)
+        for item in fields:
+            key = item.key
+            value = old_options.get(key) if key in old_options else spec.get(key)
+            if value is not None:
+                if item.type == "secret":
+                    out[key] = MASK if value not in (None, "") else ""
+                    if value not in (None, ""):
+                        options_view[key] = MASK
+                else:
+                    out.setdefault(key, value)
+                    if key in old_options:
+                        options_view[key] = value
+            if item.type == "secret" and item.env_fallback:
+                env_key = f"{key}_env"
+                env_val = (
+                    old_options.get(env_key)
+                    if env_key in old_options
+                    else spec.get(env_key)
+                )
+                if env_val not in (None, ""):
+                    out[env_key] = env_val
+                    if env_key in old_options:
+                        options_view[env_key] = env_val
+        # 保留 options 里的非 schema 字段，但统一按 schema 脱敏 secret
+        for key, value in old_options.items():
+            if key not in options_view:
+                options_view[key] = value
+        options_view = mask_config_by_schema(schema, options_view, mask=MASK)
+    else:
+        options_view = _mask_mapping(old_options)
+    out["options"] = options_view
     return out
 
 
@@ -343,6 +482,7 @@ def upsert_account(cfg: Config, name: Any, payload: Any) -> Dict[str, Any]:
     old = dict(data["accounts"].get(name) or {})
     connector_raw = str(payload.get("connector") or old.get("connector") or "aliyun_bailian").strip()
     connector = _validate_connector(connector_raw)
+    same_connector = str(old.get("connector") or "").strip() == connector
     mode = str(payload.get("credential_mode") or "").strip().lower()
     if not mode:
         has_cred = any(
@@ -374,7 +514,7 @@ def upsert_account(cfg: Config, name: Any, payload: Any) -> Dict[str, Any]:
     if region:
         spec["region"] = region
     endpoint = _as_text(payload.get("endpoint"), "接入点", 512, allow_empty=True)
-    if not endpoint:
+    if not endpoint and same_connector:
         endpoint = str(old.get("endpoint") or "")
     if endpoint:
         if not endpoint.startswith(("http://", "https://")):
@@ -407,9 +547,9 @@ def upsert_account(cfg: Config, name: Any, payload: Any) -> Dict[str, Any]:
             128,
             allow_empty=True,
         )
-        if not ak_id_env:
+        if not ak_id_env and same_connector:
             ak_id_env = str(old.get("access_key_id_env") or "")
-        if not ak_secret_env:
+        if not ak_secret_env and same_connector:
             ak_secret_env = str(old.get("access_key_secret_env") or "")
         if not ak_id_env or not ak_secret_env:
             raise SettingsError(
@@ -426,11 +566,14 @@ def upsert_account(cfg: Config, name: Any, payload: Any) -> Dict[str, Any]:
         if token_env:
             spec["session_token_env"] = token_env
     elif mode == "ak":
-        ak_id = _keep_or_new(payload.get("access_key_id"), old.get("access_key_id"))
+        old_ak_id = old.get("access_key_id") if same_connector else None
+        old_ak_secret = old.get("access_key_secret") if same_connector else None
+        old_security_token = old.get("security_token") if same_connector else None
+        ak_id = _keep_or_new(payload.get("access_key_id"), old_ak_id)
         ak_secret = _keep_or_new(
-            payload.get("access_key_secret"), old.get("access_key_secret")
+            payload.get("access_key_secret"), old_ak_secret
         )
-        token = _keep_or_new(payload.get("security_token"), old.get("security_token"))
+        token = _keep_or_new(payload.get("security_token"), old_security_token)
         if not ak_id or not ak_secret:
             raise SettingsError("AK 模式需要填写 AccessKey ID 和 AccessKey Secret")
         spec["access_key_id"] = ak_id
@@ -460,7 +603,9 @@ def upsert_account(cfg: Config, name: Any, payload: Any) -> Dict[str, Any]:
             payload.get("api_key_env"), "API Key 环境变量名", 128, allow_empty=True
         )
         # 环境变量模式不继承旧的明文密钥（避免切换到 env 后仍残留明文）。
-        old_api_key = old.get("api_key") if mode == "api_key" else None
+        old_api_key = (
+            old.get("api_key") if mode == "api_key" and same_connector else None
+        )
         api_key = _keep_or_new(payload.get("api_key"), old_api_key)
         if not api_key_env and not api_key:
             raise SettingsError("API Key 模式需要填写 api_key_env 或 api_key")
@@ -473,7 +618,9 @@ def upsert_account(cfg: Config, name: Any, payload: Any) -> Dict[str, Any]:
             payload.get("token_env"), "Token 环境变量名", 128, allow_empty=True
         )
         # 环境变量模式不继承旧的明文 token。
-        old_token = old.get("token") if mode == "token" else None
+        old_token = (
+            old.get("token") if mode == "token" and same_connector else None
+        )
         token = _keep_or_new(payload.get("token"), old_token)
         if not token_env and not token:
             raise SettingsError("Token 模式需要填写 token_env 或 token")
@@ -491,13 +638,95 @@ def upsert_account(cfg: Config, name: Any, payload: Any) -> Dict[str, Any]:
         if value not in (None, ""):
             spec[key] = value
     # 保留旧账号里手工写的连接器专属字段（不覆盖刚写入的）
-    for key, value in old.items():
-        if key in ("connector", "description", "region", "endpoint"):
-            continue
-        if key in spec:
-            continue
-        if not _is_credential_field(key):
-            spec[key] = value
+    if same_connector:
+        for key, value in old.items():
+            if key in ("connector", "description", "region", "endpoint"):
+                continue
+            if key in spec:
+                continue
+            if not _is_credential_field(key):
+                spec[key] = value
+
+    # 按连接器 config_schema 校验 / 脱敏专属参数（secret 保持掩码语义）。
+    schema = _connector_schema(connector)
+    if schema:
+        old_options = (
+            dict(old.get("options"))
+            if same_connector and isinstance(old.get("options"), dict)
+            else {}
+        )
+        schema_keys = set()
+        env_keys = set()
+        secret_keys = set()
+        for item in schema_fields(schema):
+            schema_keys.add(item.key)
+            if item.type == "secret":
+                secret_keys.add(item.key)
+            if item.type == "secret" and item.env_fallback:
+                env_keys.add(f"{item.key}_env")
+        old_values = dict(old_options)
+        if same_connector:
+            for item in schema_fields(schema):
+                keys = [item.key]
+                if item.type == "secret" and item.env_fallback:
+                    keys.append(f"{item.key}_env")
+                for key in keys:
+                    if key not in old_values and key in old:
+                        old_values[key] = old[key]
+        validated = _validate_schema_values(schema, payload, old_values)
+        raw_options = payload.get("options")
+        # 先移除所有 schema / env 键，再写回校验结果：既避免旧值残留，
+        # 也让显式清空 <key>_env 能真正解绑。
+        options_base = {
+            key: value
+            for key, value in old_options.items()
+            if key not in schema_keys and key not in env_keys
+        }
+        if isinstance(raw_options, dict):
+            for key, value in raw_options.items():
+                if key in schema_keys or key in env_keys or value is None:
+                    continue
+                if _is_secret_key(key):
+                    continue
+                options_base[key] = value
+        for key, value in validated.items():
+            if value is None or value == "":
+                options_base.pop(key, None)
+            else:
+                options_base[key] = value
+        if options_base:
+            spec["options"] = options_base
+        else:
+            spec.pop("options", None)
+        for key in schema_keys | env_keys:
+            if key in spec:
+                spec.pop(key, None)
+        for key, value in validated.items():
+            if value is None or value == "":
+                continue
+            if key.endswith("_env") or key in secret_keys:
+                spec[key] = value
+            else:
+                spec[key] = value
+
+    # 采集偏好：账号级默认粒度 / 维度（可被 CLI / API 显式参数覆盖）
+    if "collect_granularity" in payload:
+        raw_gran = payload.get("collect_granularity")
+        if raw_gran in (None, ""):
+            spec.pop("collect_granularity", None)
+        else:
+            gran = str(raw_gran).strip().upper()
+            if gran not in GRANULARITIES:
+                raise SettingsError(
+                    f"collect_granularity 只能是 {' / '.join(GRANULARITIES)}"
+                )
+            spec["collect_granularity"] = gran
+    if "collect_dimensions" in payload:
+        raw_dims = payload.get("collect_dimensions")
+        if raw_dims in (None, "", []):
+            spec.pop("collect_dimensions", None)
+        else:
+            spec["collect_dimensions"] = _normalize_dimensions(raw_dims)
 
     data["accounts"][name] = spec
     if not data.get("default") and data["accounts"]:
@@ -547,11 +776,61 @@ def _validate_integration(
         raise SettingsError(f"业务出口 '{name}' 的配置必须是对象")
     old = old or {}
     out: Dict[str, Any] = dict(old)
+    try:
+        cls = INTEGRATIONS.get(name)
+    except Exception:  # noqa: BLE001
+        cls = None
+    schema = list(getattr(cls, "config_schema", None) or [])
+    schema_keys = set()
+    env_keys = set()
+    secret_keys = set()
+    if schema:
+        for item in schema_fields(schema):
+            schema_keys.add(item.key)
+            if item.type == "secret":
+                secret_keys.add(item.key)
+            if item.type == "secret" and item.env_fallback:
+                env_keys.add(f"{item.key}_env")
+
+    # 1) 按 config_schema 校验 / 脱敏 schema 字段（支持任意新出口插件）
+    if schema:
+        old_values = {
+            key: value
+            for key, value in old.items()
+            if key in schema_keys or key in env_keys
+        }
+        schema_input = {
+            key: value
+            for key, value in spec.items()
+            if key in schema_keys or key in env_keys
+        }
+        try:
+            validated = validate_config_schema(
+                schema, schema_input, old=old_values, mask=MASK
+            )
+        except ValueError as exc:
+            raise SettingsError(
+                f"业务出口 '{name}' 配置校验失败：{exc}"
+            ) from exc
+        for key in list(schema_keys | env_keys):
+            if key in out and key not in validated:
+                out.pop(key, None)
+        for key, value in validated.items():
+            if value is None:
+                out.pop(key, None)
+            elif value == "" and (key in secret_keys or key in env_keys or key not in schema_keys):
+                out.pop(key, None)
+            else:
+                out[key] = value
+
+    # 2) 非 schema 字段沿用既有宽松校验（enabled / 旧配置扩展项等）
     for key, value in spec.items():
         if value is None:
             continue
         if key == "enabled":
             out["enabled"] = bool(value)
+            continue
+        if schema and (key in schema_keys or key in env_keys):
             continue
         if _is_secret_key(key):
             if isinstance(value, dict):
@@ -740,6 +1019,31 @@ def update_config(cfg: Config, patch: Dict[str, Any]) -> Dict[str, Any]:
 # --------------------------------------------------------------------------- #
 # 读取视图
 # --------------------------------------------------------------------------- #
+def _mask_integration_config(name: str, spec: Any) -> Any:
+    """按出口 ``config_schema`` 脱敏集成配置（保留非敏感 kv_map/json）。"""
+    if not isinstance(spec, dict):
+        return spec
+    try:
+        cls = INTEGRATIONS.get(name)
+    except Exception:  # noqa: BLE001
+        cls = None
+    schema = list(getattr(cls, "config_schema", None) or [])
+    if schema:
+        masked = mask_config_by_schema(schema, spec, mask=MASK)
+        schema_keys = {
+            item.key for item in schema_fields(schema)
+        } | {
+            f"{item.key}_env"
+            for item in schema_fields(schema)
+            if item.type == "secret" and item.env_fallback
+        }
+        for key, value in list(masked.items()):
+            if key not in schema_keys and _is_secret_key(key):
+                masked[key] = MASK if value not in (None, "") else ""
+        return masked
+    return _mask_mapping(spec)
+
+
 def get_settings(cfg: Config) -> Dict[str, Any]:
     config_view = json.loads(json.dumps(cfg.data))
     # 旧版百炼采集表单的展示兜底：用连接器自身声明的默认值填充未配置项
@@ -766,7 +1070,7 @@ def get_settings(cfg: Config) -> Dict[str, Any]:
     integrations = config_view.get("integrations")
     if isinstance(integrations, dict):
         config_view["integrations"] = {
-            k: _mask_mapping(v) if isinstance(v, dict) else v
+            k: _mask_integration_config(k, v)
             for k, v in integrations.items()
         }
     acc = _read_accounts(cfg)
@@ -784,17 +1088,13 @@ def get_settings(cfg: Config) -> Dict[str, Any]:
             "db_path": os.path.abspath(cfg.db_path),
             "dimensions": DIMENSIONS,
             "granularities": GRANULARITIES,
-            "connectors": list_connectors(),
-            "integrations": [
-                {
-                    "name": name,
-                    "label": getattr(INTEGRATIONS.get(name), "label", name),
-                    "required_options": list(
-                        getattr(INTEGRATIONS.get(name), "required_options", []) or []
-                    ),
-                }
-                for name in list_integrations()
+            "connectors": [
+                _connector_meta_view(name) for name in list_connectors()
             ],
+            "integrations": [
+                _integration_meta_view(name) for name in list_integrations()
+            ],
+            "targets_file": os.path.abspath(cfg.targets_file),
             "default_granularity": (cfg.get("granularity") or "DAY").upper(),
             "default_region": DEFAULTS.get("region") or "cn-beijing",
             "default_ak_env": DEFAULT_AK_ENV,

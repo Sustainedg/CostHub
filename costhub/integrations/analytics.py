@@ -109,6 +109,7 @@ class AnalyticsIntegration(BaseIntegration):
     name = "analytics"
     label = "数据分析"
     required_options: List[str] = []
+    delivery_mode = "snapshot"
     description = "生成 JSON + Markdown 分析报告，按粒度隔离统计。"
     config_schema = [
         {"key": "path", "label": "JSON 报告路径", "type": "string",

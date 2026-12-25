@@ -93,8 +93,8 @@ class TestMigrationsV2(unittest.TestCase):
     def test_empty_database_builds_v2(self):
         conn = hub_db.connect(os.path.join(self.tmp, "empty.db"))
         try:
-            self.assertEqual(migrations.apply_migrations(conn), 2)
-            self.assertEqual(migrations.apply_migrations(conn), 2)  # 幂等
+            self.assertEqual(migrations.apply_migrations(conn), 3)
+            self.assertEqual(migrations.apply_migrations(conn), 3)  # 幂等
             tables = self._tables(conn)
             self.assertIn("usage_facts", tables)
             self.assertIn("balance_snapshots", tables)
@@ -113,7 +113,7 @@ class TestMigrationsV2(unittest.TestCase):
             ).fetchone()
             self.assertIsNotNone(index_sql)
             self.assertEqual(
-                conn.execute("SELECT COUNT(*) c FROM schema_version").fetchone()["c"], 2
+                conn.execute("SELECT COUNT(*) c FROM schema_version").fetchone()["c"], 3
             )
         finally:
             conn.close()
@@ -135,13 +135,13 @@ class TestMigrationsV2(unittest.TestCase):
             conn.commit()
             self.assertNotIn("source_id", self._columns(conn, "expenses"))
             self.assertNotIn("usage_facts", self._tables(conn))
-            # 升级到 v2
-            self.assertEqual(migrations.apply_migrations(conn), 2)
+            # 升级到最新结构
+            self.assertEqual(migrations.apply_migrations(conn), 3)
             self.assertIn("source_id", self._columns(conn, "expenses"))
             self.assertIn("usage_facts", self._tables(conn))
-            self.assertEqual(migrations.apply_migrations(conn), 2)
+            self.assertEqual(migrations.apply_migrations(conn), 3)
             self.assertEqual(
-                conn.execute("SELECT COUNT(*) c FROM schema_version").fetchone()["c"], 2
+                conn.execute("SELECT COUNT(*) c FROM schema_version").fetchone()["c"], 3
             )
         finally:
             conn.close()

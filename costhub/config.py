@@ -38,6 +38,7 @@ DEFAULTS: Dict[str, Any] = {
     # ---------------- 全局快捷键 ---------------- #
     "db_path": DEFAULT_DB_PATH,
     "accounts_file": "accounts.json",
+    "targets_file": "targets.json",
     "archive_dir": DEFAULT_ARCHIVE_DIR,
     "granularity": "DAY",
 
@@ -159,6 +160,10 @@ class Config:
         return self.get("accounts_file", "accounts.json")
 
     @property
+    def targets_file(self) -> str:
+        return self.get("targets_file", "targets.json")
+
+    @property
     def archive_dir(self) -> str:
         return self.get("archive_dir", DEFAULT_ARCHIVE_DIR)
 
@@ -223,6 +228,7 @@ class Config:
         mapping = {
             "DB_PATH": "db_path",
             "ACCOUNTS_FILE": "accounts_file",
+            "TARGETS_FILE": "targets_file",
             "ARCHIVE_DIR": "archive_dir",
             "REGION": "region",
             "ENDPOINT": "endpoint",

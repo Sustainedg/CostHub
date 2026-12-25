@@ -217,6 +217,7 @@ class ExcelIntegration(BaseIntegration):
     name = "excel"
     label = "Excel"
     required_options: List[str] = []
+    delivery_mode = "snapshot"
     description = "导出 Excel（明细/汇总/说明）；无 openpyxl 时降级为 CSV。"
     config_schema = [
         {"key": "path", "label": "输出路径", "type": "string",

@@ -11,7 +11,8 @@ DeepSeek          ─┤   RawRecord ──► Expense ┼─ 核对 reconcile  
 OpenAI            ─┤   (厂商原样)  (统一口径)┤─ 异常检测 anomaly     ├─ Excel           excel
 AWS               ─┤                        ├─ 费用分类 classify    ├─ API             api
 Stripe            ─┤                        ├─ 落库 / 幂等 upsert   └─ 数据分析        analytics
-SaaS              ─┘                        └─ 账单归档 archive
+SaaS              ─┘                        └─ 账单归档 archive      + 自定义出口     custom_webhook /
+                                                                    custom_tabular
 ```
 
 - **一个库**收所有供应商的花费，按基准币（默认 CNY）统一汇总。
@@ -80,7 +81,7 @@ python -m costhub serve --port 8000      # http://127.0.0.1:8000/
 | `anomalies` | L3 | 查看异常检测结果（`--kind spike / missing_total / ...`） |
 | `archives` | L3 | 查看账单归档清单 |
 | `export` | L3 | 导出明细：`--format csv\|jsonl --out out/cost.csv --granularity` |
-| `push` | L4 | 推送到业务出口：`--integration <名字> --option k=v --granularity` |
+| `push` | L4 | 推送到业务出口或财务目标：`--integration <名字> [--option k=v] [--granularity]` 或 `--target <目标id> [--dry-run] [--force]` |
 | `migrate` | L3 | 把老库 `cost_records` 迁移到 `expenses` |
 | `serve` | — | 启动看板 / API：`--host --port --reload` |
 
@@ -129,7 +130,7 @@ python -m costhub push    --integration excel --granularity DAY
 环境变量覆盖（`COSTHUB_` 前缀）：
 
 ```
-COSTHUB_DB_PATH  COSTHUB_ACCOUNTS_FILE  COSTHUB_ARCHIVE_DIR
+COSTHUB_DB_PATH  COSTHUB_ACCOUNTS_FILE  COSTHUB_TARGETS_FILE  COSTHUB_ARCHIVE_DIR
 COSTHUB_GRANULARITY  COSTHUB_BASE_CURRENCY
 ```
 
@@ -148,6 +149,7 @@ COSTHUB_GRANULARITY  COSTHUB_BASE_CURRENCY
 {
   "db_path": "data/costhub.db",
   "accounts_file": "accounts.json",
+  "targets_file": "targets.json",
   "archive_dir": "data/archive",
   "granularity": "DAY",
 
@@ -188,7 +190,18 @@ COSTHUB_GRANULARITY  COSTHUB_BASE_CURRENCY
     "personal":   { "enabled": false, "path": "out/personal.csv" },
     "enterprise": { "enabled": false, "path": "out/enterprise.csv", "cost_center": "" },
     "analytics":  { "enabled": true,  "path": "out/analytics.json" },
-    "api":        { "enabled": false, "url": "https://example.com/api/costs", "token_env": "MY_API_TOKEN" }
+    "api":        { "enabled": false, "url": "https://example.com/api/costs", "token_env": "MY_API_TOKEN" },
+    "custom_webhook": {
+      "enabled": false, "url": "https://finance.example.com/api/vouchers",
+      "auth_type": "bearer", "auth_secret_env": "FINANCE_API_TOKEN",
+      "field_mapping": { "voucher_date": "period", "amount": "amount_base",
+                         "dept": "attributes.project", "subject": "mapped_subject" },
+      "account_mapping": { "ai_inference": "6602.01-AI算力费" }
+    },
+    "custom_tabular": {
+      "enabled": false, "path": "out/vouchers.csv", "format": "csv",
+      "granularity": "MONTH", "include_bom": true
+    }
   },
 
   "server": { "host": "127.0.0.1", "port": 8000 }
@@ -196,6 +209,10 @@ COSTHUB_GRANULARITY  COSTHUB_BASE_CURRENCY
 ```
 
 `accounts.json` 描述「数据源接入点」。一个账号 = 一个接入点，用 `connector` 字段指明走哪个连接器：
+
+> 账号可按连接器的 `config_schema` 保存专属参数（放在 `options` 或顶层均可），
+> 还可保存 `collect_granularity` / `collect_dimensions` 作为账号级采集偏好（优先级：
+> CLI/API 显式参数 > 账号偏好 > 全局默认）。Web 设置页按 Schema 自动渲染表单。
 
 ```jsonc
 {
@@ -499,6 +516,8 @@ python -m costhub integrations
 | `excel` | `.xlsx`（`明细`/`汇总`/`说明` 三个 sheet） | 没装 `openpyxl` 时自动降级为同名 `.csv`；`汇总` 只统计明细行，**合计行按粒度各出一行**（DAY / MONTH 不可相加） |
 | `api` | HTTP POST/PUT | 带 `Idempotency-Key` 头和 `idempotency_key` 字段；**按粒度拆批**，每个报文只含一种粒度并写明 `granularity`；支持 `batch_size` 分批、Token / API Key 鉴权 |
 | `analytics` | `report.json` + `report.md` | 数据分析报告：趋势、Top 项、供应商份额、多币种分布；**一次只算一套粒度**，另一套记在 `excluded_other_granularity`，各粒度金额见 `by_granularity` |
+| `custom_webhook` | HTTP POST/PUT 财务 API | 零代码自定义出口：`field_mapping` 把 Expenses 映射成任意 JSON 字段（支持 `attributes.*`、`mapped_subject` 科目映射）；**DAY/MONTH 按粒度拆批**（附 `X-CostHub-Granularity` 头），批请求带 `X-CostHub-Idempotency-Key`；部分失败返回/抛出精确已成功键，下次只补送失败批 |
+| `custom_tabular` | 自定义列 CSV / XLSX | 零代码财务表格 / 凭证导出：`columns` 自定义表头与字段路径，`account_mapping` 分类→会计科目；`granularity` 指定时严格只导一套粒度；快照重复生成结果一致；无 `openpyxl` 时 xlsx 自动降级 csv |
 
 推送：
 
@@ -507,6 +526,8 @@ python -m costhub push --integration excel --option path=out/book.xlsx
 python -m costhub push --integration api   --option url=https://example.com/api/costs --option token_env=MY_TOKEN
 python -m costhub push --integration excel --option path=out/book.xlsx --start 2026-12-01 --end 2026-12-31
 python -m costhub push --integration excel --option path=out/day.xlsx --granularity DAY
+python -m costhub push --target kingdee_cn
+python -m costhub push --target finance_hook --dry-run
 ```
 
 返回里 `count` 是本次真正写出的条数，`skipped` 是因为已经推过而跳过的条数。
@@ -538,6 +559,37 @@ class MyERP(BaseIntegration):
 ```
 
 业务出口的项目内依赖限于本包和 `costhub.core`。默认用标准库，Excel 可按需加载 `openpyxl`。
+
+### 多实例财务目标（`targets.json`）与投递幂等账本
+
+同一个费用账本可同时投递到多个财务目标（金蝶 / 飞书 / 自研 ERP / Excel …），
+每个目标在 `targets.json` 里用 `target_id` 独立配置出口、筛选范围与选项（示例见
+[`targets.example.json`](targets.example.json)）：
+
+```jsonc
+{
+  "targets": {
+    "kingdee_cn": {
+      "name": "国内主体-金蝶凭证",
+      "integration": "custom_tabular",
+      "enabled": true,
+      "scope": { "accounts": ["prod"], "vendors": [], "categories": [],
+                 "granularity": "MONTH", "record_type": "detail" },
+      "options": { "path": "out/kingdee_voucher.csv",
+                   "account_mapping": { "ai_inference": "6602.01-AI算力费" } }
+    }
+  }
+}
+```
+
+- SQLite `deliveries` 表（schema v3）按 `(target_id, dedup_key)` 记录投递状态，
+  目标之间互不影响；只有 `status='ok'` 的键会在重放时跳过，`failed` 可在重试时补送。
+- `delivery_mode="append"`（默认，`custom_webhook` / `api` / `personal` / `enterprise`）
+  是增量追加型；`delivery_mode="snapshot"`（`excel` / `analytics` / `custom_tabular`）
+  是快照报表型，重复生成产物保持一致。
+- 目标选项里 `secret` 字段支持 `*_env` 环境变量绑定：仅解析 Schema 显式声明的变量名，
+  未设置时显式报错，**不静默回落**。
+- 旧版 `config.json → integrations.<name>` 与 `--integration` 用法完全保留。
 
 ---
 
@@ -667,6 +719,10 @@ python -m costhub serve --host 127.0.0.1 --port 8000
 | POST | `/api/settings/accounts/default` | 设置默认账号 |
 | GET | `/api/settings/accounts/check` | 检查各账号凭证可用性（不返回密钥） |
 | POST / DELETE | `/api/settings/integrations`、`/api/settings/integrations/{name}` | 新增/更新/停用业务出口配置 |
+| GET | `/api/targets` | 财务目标列表（按出口 `config_schema` 脱敏） |
+| PUT / DELETE | `/api/targets/{target_id}` | 新增/更新/删除财务目标（`scope` + `options`，掩码回传保持原值） |
+| POST | `/api/targets/{target_id}/push` | 触发目标推送（支持 `start` / `end` / `dry_run` / `force`） |
+| GET | `/api/deliveries` | 投递幂等账本日志（`target_id` / `status` / `limit`） |
 
 `/api/records` 的 `total` 与 `items` 用**同一组过滤条件**计算（`hub.count_records()`），
 不会出现「total 和 items 对不上」。
@@ -683,7 +739,7 @@ python -m costhub serve --host 127.0.0.1 --port 8000
 2. **DAY 和 MONTH 是两套独立数据**，任何汇总都不会把它们混在一起。查月就拿 MONTH，查天就拿 DAY；库里只有一套时自动回退（`summary`），或者用硬过滤明确指定（`records` / `export` / `push`）。
 3. **跨币种一律先折算再相加**，用 `amount_base`，不用 `amount`。税额 / 不含税金额同理。
 4. **`dedup_key` 是唯一真相**。它由 `source + transaction_id` 决定，保证「同一笔钱在同一个库里只有一行」。
-5. **推送是幂等的**。业务出口靠 sidecar state 文件记住已推送的 `dedup_key`。
+5. **推送是幂等的**。业务出口靠 sidecar state 文件记住已推送的 `dedup_key`；多实例财务目标另有 `deliveries` 表按 `(target_id, dedup_key)` 隔离记账。
 6. **口径差异要显式说明**。Excel 汇总和 analytics 报告里都标了 `detail_only`，并单独列出被排除的合计行条数；第四层聚合前也必须先定下用哪一套粒度。
 7. **粒度要能分辨**。逐行台本都带「粒度」列——月度行（归属期是当月 1 号）和恰好落在 1 号的日明细，在其它字段上完全一样。
 8. **同一屏只讲一套口径**。看板的 KPI 走「想要」语义（可能回退），明细表则用 `granularity_rows` 做硬过滤；导出与推送也带上同一组参数。任何一屏里都不允许出现 DAY 与 MONTH 相加。
@@ -705,6 +761,8 @@ python -m costhub serve --host 127.0.0.1 --port 8000
 - 定期轮换 AK/SK（RAM 控制台 → 认证管理 → 禁用旧密钥）。
 - 定时任务里用环境变量或 profile，不要把密钥写进 crontab / 任务计划命令行。
 - `accounts` 命令和 `/api/meta` 接口**只显示凭证来源，不显示密钥本身**。
+- `targets.json` 的密钥同样不提交版本库：敏感字段 GET 时一律返回掩码，推荐用
+  `*_env` 指向环境变量；`/api/targets` 与投递日志不含明文凭证。
 
 ---
 
@@ -716,7 +774,8 @@ python -m pytest tests -q
 ```
 
 测试覆盖：标准化（换算 / 归一 / 去重键）、去重幂等、对账、粒度纪律、跨币种汇总、
-分类、各层查询口径、五个业务出口的产物与幂等、分层依赖方向（AST 静态检查）、HTTP API。
+分类、各层查询口径、七个业务出口的产物与幂等、多实例财务目标与投递幂等账本、
+动态 config_schema 设置、分层依赖方向（AST 静态检查）、HTTP API。
 
 开发前阅读[编码规范](AGENTS.md)、[CODING_STANDARDS.md](CODING_STANDARDS.md)、[CLAUDE.md](CLAUDE.md) 和[架构说明](ARCHITECTURE.md)。
 数据按四层流转。Hub 编排连接器与标准化，CLI 或 HTTP 入口从 Hub 查询费用并交给业务出口。
@@ -736,7 +795,8 @@ python -m costhub migrate
 老库的 `amount` 按 `currency` 折算成 `amount_base`，并补齐 `dedup_key`。
 
 表结构升级由 `costhub/hub/migrations.py` 的 `schema_version` 管理：打开库时会幂等应用
-缺失的迁移（v1 基础结构、v2 事实分表 + 接入点/快照列）。空库初始化、旧库升级、重复执行
+缺失的迁移（v1 基础结构、v2 事实分表 + 接入点/快照列、v3 多目标投递幂等账本
+`deliveries`）。空库初始化、旧库升级、重复执行
 都安全；没有需要保留的历史账单时也可以直接删库重建。
 
 其它改名：
