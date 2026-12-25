@@ -505,6 +505,17 @@ class AliyunBailianConnector(BaseConnector):
         "max_span_months": 12,
         "max_drill_calls": MAX_DRILL_CALLS_DEFAULT,
     }
+    description = "阿里云百炼账单，可按 API Key / 模型等维度分组。"
+    config_schema = [
+        {"key": "region", "label": "地域", "type": "string", "default": "cn-beijing",
+         "placeholder": "cn-beijing", "group": "general"},
+        {"key": "endpoint", "label": "接口地址", "type": "url", "default": None,
+         "description": "留空按地域自动生成", "group": "advanced"},
+        {"key": "locale", "label": "语言", "type": "string", "default": "zh-CN",
+         "group": "advanced"},
+        {"key": "top_num", "label": "Top N", "type": "number", "default": 20,
+         "group": "advanced"},
+    ]
     default_dimensions = [KEY_DETAIL_DIMENSION]
     credential_fields = [
         "access_key_id",

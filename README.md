@@ -30,6 +30,7 @@ SaaS              ─┘                        └─ 账单归档 archive
 - [第二层：数据标准化](#第二层数据标准化)
 - [第三层：费用管理中心](#第三层费用管理中心)
 - [第四层：业务出口](#第四层业务出口)
+- [插件系统（双端插件化）](#插件系统双端插件化)
 - [看板与 HTTP API](#看板与-http-api)
 - [口径约定（防重复记账）](#口径约定防重复记账)
 - [安全](#安全)
@@ -537,6 +538,95 @@ class MyERP(BaseIntegration):
 ```
 
 业务出口的项目内依赖限于本包和 `costhub.core`。默认用标准库，Excel 可按需加载 `openpyxl`。
+
+---
+
+## 插件系统（双端插件化）
+
+数据源（L1 连接器）与财务出口（L4 业务出口）共用**同一套插件契约**：一份
+`plugin.json` 清单 + 一份 `config_schema` 字段协议 + 一个稳定公开的 `costhub.plugin_sdk`。
+社区开发者只需 `import costhub.plugin_sdk`，无需触碰任何内部路径。
+
+### 插件清单 `plugin.json`
+
+```json
+{
+  "id": "costhub-connector-example",
+  "name": "示例数据源",
+  "version": "1.0.0",
+  "kind": "connector",
+  "entrypoint": "plugin:MyConnector",
+  "plugin_api_version": 1,
+  "author": "community",
+  "description": "一句话说明支持什么账单 / 财务系统",
+  "trust_level": "community",
+  "config_schema": [
+    { "key": "region", "label": "地域", "type": "string", "default": "cn-beijing" },
+    { "key": "api_key", "label": "API Key", "type": "secret", "env_fallback": true, "group": "credential" }
+  ]
+}
+```
+
+- `kind`：`connector`（数据源）或 `integration`（财务出口）；
+- `entrypoint`：`模块:类名`，类必须分别继承 `BaseConnector` / `BaseIntegration`；
+- `config_schema`：支持的字段原语有 `string` / `number` / `boolean` / `url` / `select` /
+  `secret` / `kv_map` / `json`；`secret` 字段在读取视图里一律掩码，`env_fallback=true`
+  时允许只填 `<key>_env` 环境变量名。
+
+纯模型与校验 / 脱敏工具见 `costhub/core/plugins.py`
+（`PluginManifest` / `FieldSchema` / `validate_config_schema` / `mask_config_by_schema`）。
+
+### 双通道发现与目录结构
+
+`PluginManager`（`costhub/plugins.py`）支持两条发现通道：
+
+1. **Obsidian 风格目录**：`data/plugins/<plugin_id>/plugin.json` + 入口模块；
+2. **Python 包 entry_points**：社区包在自己的 `pyproject.toml` 里声明
+   `[project.entry-points."costhub.connectors"]` 或 `[project.entry-points."costhub.integrations"]`。
+
+```
+data/plugins/
+└── costhub-connector-example/
+    ├── plugin.json
+    └── plugin.py          # 定义 MyConnector，entrypoint 指向 plugin:MyConnector
+```
+
+加载状态记录在 `data/plugins/installed.json`（`enabled` / `source` / `sha256` 等）。
+
+### 安全与故障隔离
+
+- **AST 导入边界扫描**：第三方插件禁止导入 `sqlite3` / `_sqlite3` / `costhub.hub` /
+  `costhub.api` / `costhub.normalization` / `costhub.accounts` / `costhub.targets` /
+  `costhub.plugins`；
+- **防覆盖**：外部插件不得覆盖内置插件或其它外部插件（注册表 `origin()` 追踪来源）；
+- **故障隔离**：单个插件语法错、缺依赖、API 版本不兼容、重名冲突或越权导入，
+  只把该插件记为 `status="error"`，绝不拖垮主进程；错误信息经 `redact_text` 脱敏。
+
+### 命令行管理
+
+```bash
+python -m costhub plugins list            # 列出内置 + 外部插件（--json 输出 JSON）
+python -m costhub plugins enable  <id>    # 启用外部插件
+python -m costhub plugins disable <id>    # 禁用并从注册表摘除
+python -m costhub plugins check   <id>    # 静态审计 + 元信息 / 脱敏自检
+```
+
+### 配置
+
+`config.json` 新增 `plugins` 分节（模板见 `config.example.json`）：
+
+```json
+{
+  "plugins": {
+    "dir": "data/plugins",
+    "enabled": true,
+    "registry_urls": [],
+    "allow_unverified_zip": true
+  }
+}
+```
+
+CLI 与 `api.app.create_app()` 启动时都会幂等调用 `load_plugins(cfg)`，重复启动不会重复注册。
 
 ---
 

@@ -382,6 +382,13 @@ class AWSConnector(BaseConnector):
     label = "AWS"
     supports_dimensions = True
     default_options = {"region": DEFAULT_REGION, "timeout": DEFAULT_TIMEOUT}
+    description = "AWS Cost Explorer 账单，支持按服务 / 地域 / 实例等维度分组。"
+    config_schema = [
+        {"key": "region", "label": "地域", "type": "string", "default": DEFAULT_REGION,
+         "group": "general"},
+        {"key": "timeout", "label": "超时（秒）", "type": "number", "default": DEFAULT_TIMEOUT,
+         "group": "advanced"},
+    ]
     default_dimensions = ["SERVICE"]
     credential_fields = ["access_key_id", "access_key_secret", "session_token"]
     txn_scope = "account"

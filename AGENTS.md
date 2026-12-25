@@ -25,7 +25,9 @@
 | `accounts.py` | `core`、`connectors`（仅用于把凭证解析委托给连接器插件） |
 | `connectors`、`normalization`、`integrations` | `core` |
 | `hub` | `core`。仅 `service.py` 可调用连接器和标准化器，`db.py` 可在旧账迁移时复用标准化逻辑 |
-| `api`、`cli.py` | `accounts`、`config`、`core`、`hub`、`connectors`、`integrations` |
+| `plugin_sdk.py` | `core`、`connectors`、`integrations`（社区插件唯一稳定公开入口） |
+| `plugins.py` | `core`、`config`、`connectors`、`integrations`（禁止 `hub` 与 `sqlite3`） |
+| `api`、`cli.py`、`jobs.py` | `accounts`、`config`、`core`、`hub`、`connectors`、`integrations`、`plugins` |
 | `__main__.py` | `cli` |
 
 - `core` 放共享模型、常量、错误、注册表和纯函数。禁止放厂商 SDK、配置读取和业务编排。

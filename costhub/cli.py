@@ -132,6 +132,62 @@ def cmd_integrations(args: argparse.Namespace, cfg: Config) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# plugins（插件管理，Phase 3）
+# --------------------------------------------------------------------------- #
+def cmd_plugins(args: argparse.Namespace, cfg: Config) -> int:
+    from .plugins import get_plugin_manager, load_plugins
+
+    manager = get_plugin_manager() or load_plugins(cfg)
+    action = getattr(args, "plugins_action", "") or "list"
+
+    if action == "list":
+        items = manager.list_plugins()
+        if args.json:
+            _p(_json_dump(items))
+            return 0
+        if not items:
+            _p("还没有发现任何插件。")
+            return 0
+        _p("插件列表（内置 + 外部）:")
+        for item in items:
+            kind = item.get("kind") or ""
+            badge = "内置" if item.get("builtin") else item.get("trust_level", "local")
+            state = item.get("status", "")
+            enabled = "启用" if item.get("enabled") else "停用"
+            version = f" v{item['version']}" if item.get("version") else ""
+            _p(
+                f"  - {item.get('id', ''):<28} [{kind:<10}] {badge:<9} "
+                f"{enabled} {state}{version}"
+            )
+            if item.get("error"):
+                _err(f"      ! {redact_text(item['error'])}")
+        return 0
+
+    plugin_id = args.plugin_id
+    try:
+        if action == "enable":
+            result = manager.enable(plugin_id)
+        elif action == "disable":
+            result = manager.disable(plugin_id)
+        elif action == "check":
+            result = manager.check_plugin(plugin_id)
+        else:  # pragma: no cover
+            _err(f"未知操作: {action}")
+            return 1
+    except KeyError as e:
+        _err(str(e))
+        return 1
+    except Exception as e:  # noqa: BLE001 - 统一给出可读错误
+        _err(redact_text(str(e)))
+        return 1
+
+    _p(_json_dump(result))
+    if action == "check":
+        return 0 if result.get("ok") else 1
+    return 0 if result.get("ok", True) else 1
+
+
+# --------------------------------------------------------------------------- #
 # accounts
 # --------------------------------------------------------------------------- #
 def cmd_accounts(args: argparse.Namespace, cfg: Config) -> int:
@@ -674,6 +730,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("integrations", help="列出第四层业务出口")
     sp.add_argument("--json", action="store_true")
 
+    # plugins
+    sp = sub.add_parser("plugins", help="插件管理（列表 / 启停 / 自检）")
+    psub = sp.add_subparsers(dest="plugins_action", required=True)
+    sp_list = psub.add_parser("list", help="列出内置与外部插件")
+    sp_list.add_argument("--json", action="store_true")
+    for action, help_text in (
+        ("enable", "启用外部插件"),
+        ("disable", "禁用外部插件"),
+        ("check", "运行静态审计与自检"),
+    ):
+        sp_action = psub.add_parser(action, help=help_text)
+        sp_action.add_argument("plugin_id", help="插件 id")
+
     # accounts
     sp = sub.add_parser("accounts", help="列出账号与凭证状态")
     sp.add_argument("--json", action="store_true")
@@ -750,6 +819,7 @@ HANDLERS = {
     "init": cmd_init,
     "connectors": cmd_connectors,
     "integrations": cmd_integrations,
+    "plugins": cmd_plugins,
     "accounts": cmd_accounts,
     "collect": cmd_collect,
     "summary": cmd_summary,
@@ -772,6 +842,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     except ValueError as e:
         _err(str(e))
         return 1
+
+    # 启动时幂等加载社区插件（单插件故障已在管理器内部隔离）
+    try:
+        from .plugins import load_plugins
+
+        load_plugins(cfg)
+    except Exception as e:  # noqa: BLE001 - 插件加载失败不阻断主命令
+        _err(f"插件加载失败（已忽略）: {redact_text(str(e))}")
 
     handler = HANDLERS.get(args.command)
     if handler is None:  # pragma: no cover

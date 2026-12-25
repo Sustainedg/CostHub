@@ -206,6 +206,21 @@ class EnterpriseIntegration(BaseIntegration):
     name = "enterprise"
     label = "企业财务"
     required_options: List[str] = []
+    description = "企业财务：总账 CSV + 凭证 JSON 台账，可选 webhook 推送。"
+    config_schema = [
+        {"key": "path", "label": "总账 CSV 路径", "type": "string",
+         "default": DEFAULT_CSV_PATH, "group": "general"},
+        {"key": "journal_path", "label": "凭证 JSON 路径", "type": "string",
+         "default": DEFAULT_JOURNAL_PATH, "group": "general"},
+        {"key": "mode", "label": "输出模式", "type": "select", "default": "file",
+         "options": ["file", "webhook"], "group": "general"},
+        {"key": "cost_center", "label": "成本中心", "type": "string", "default": "",
+         "group": "general"},
+        {"key": "url", "label": "Webhook 地址", "type": "url", "default": None,
+         "description": "mode=webhook 时必填", "group": "advanced"},
+        {"key": "timeout", "label": "超时（秒）", "type": "number", "default": 30,
+         "group": "advanced"},
+    ]
 
     # ------------------------------------------------------------------ #
     def deliver(

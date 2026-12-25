@@ -53,6 +53,8 @@
 | 认证 | `costhub/hub/auth.py` | 管理员账户、口令散列、Cookie 会话 | 在 Hub 层访问 SQLite；只存口令散列和 token 摘要 |
 | L4 业务出口 | `costhub/integrations/` | 把 `Expense` 送到记账系统 / Excel / API / 报表 | 只依赖 `core`；幂等推送；不碰数据库 |
 | 内核 | `costhub/core/` | `RawRecord` / `Expense` 模型、注册表、错误类型 | 零依赖，任何层都可 import |
+| 插件 SDK | `costhub/plugin_sdk.py` | 社区插件唯一稳定公开入口（重导出基类 / 模型 / HTTP 工具 / 脱敏） | 只依赖 `core` / `connectors` / `integrations` |
+| 插件内核 | `costhub/plugins.py` | 插件发现 / 静态审计 / 加载 / 启停 / 自检（目录 + entry_points 双通道） | 不导入 `hub` / `sqlite3`；单插件故障隔离 |
 | 接口 | `costhub/api/`, `costhub/cli.py` | HTTP / 命令行编排、登录鉴权、可视化系统设置 | 只做参数校验与编排，不含业务口径；设置脱敏后读写配置/账号文件 |
 | 展示 | `costhub/web/static/` | 看板前端（原生 JS + ECharts，无构建步骤） | 只依赖 `/api/*` 契约 |
 
@@ -357,6 +359,9 @@ class BaseConnector:
     full_snapshot: bool            # 是否按窗口返回全量快照（true 时旧行自动 superseded）
     dimension_mapping: dict        # 厂商维度 -> 规范属性（api_key/model/service/region…）
     credential_modes: list         # 设置页可用凭证模式（env/ak_env/ak/api_key_env…）
+    plugin_api_version: int        # 插件 API 版本（Phase 3）
+    config_schema: list            # 通用配置 Schema（驱动设置页自动渲染）
+    description: str               # 一句话说明
 
     @classmethod
     def resolve_credentials(cls, spec: dict, name: str = "") -> dict: ...
@@ -382,12 +387,42 @@ class BaseConnector:
 class BaseIntegration:
     name: str
     label: str
+    required_options: list         # 必需配置项
+    plugin_api_version: int        # 插件 API 版本（Phase 3）
+    config_schema: list            # 通用配置 Schema（驱动设置页自动渲染）
+    description: str               # 一句话说明
 
     def deliver(self, expenses: List[Expense], context: Dict[str, Any]) -> Dict[str, Any]: ...
+
+    @classmethod
+    def metadata(cls) -> dict: ...  # name/label/description/required_options/config_schema/plugin_api_version
 ```
 
 返回 `{"ok": bool, "count": int, "skipped": int, ...}`。
 推荐用基类提供的 `split_new()` / `load_delivered()` / `save_delivered()` 实现幂等。
+
+### 插件契约、`plugin_sdk` 与插件管理器（Phase 3）
+
+数据源与财务出口共用一套插件底座：
+
+- **清单与 Schema 纯模型**（`costhub/core/plugins.py`）：`PluginManifest` 强校验
+  `id` / `kind` / `entrypoint`；`FieldSchema` 声明字段原语
+  （`string`/`number`/`boolean`/`url`/`select`/`secret`/`kv_map`/`json`）；
+  `validate_config_schema()` / `mask_config_by_schema()` / `secret_keys_from_schema()`
+  供后端设置校验与脱敏共用。
+- **注册表来源追踪**（`costhub/core/registry.py`）：`Registry.register()` 支持
+  `builtin` / `plugin_id` / `allow_override`，外部插件禁止静默覆盖已有项；
+  `unregister()` / `unregister_by_plugin()` / `origin()` 支持安全摘除。
+- **稳定 SDK**（`costhub/plugin_sdk.py`）：社区插件唯一需要 import 的模块，
+  重导出 `BaseConnector` / `BaseIntegration` / `RawRecord` / `Expense` /
+  `FieldSchema` / `PluginManifest` / `request_json` / `paginate` /
+  `pick_granularity` / `http_post_json` / 错误与脱敏工具。
+- **插件管理器**（`costhub/plugins.py`）：`PluginManager.load_all()` 双通道发现
+  （`data/plugins/<id>/plugin.json` 目录 + `entry_points`）、`audit_plugin_source()`
+  AST 审计（禁止 `sqlite3` / `costhub.hub` / `costhub.api` 等）、故障隔离、
+  `enable()/disable()/check_plugin()`；状态记录在 `data/plugins/installed.json`。
+- **启动加载**：`cli.py` 与 `api/app.py::create_app()` 启动时幂等调用
+  `load_plugins(cfg)`；CLI 另有 `python -m costhub plugins list|enable|disable|check`。
 
 ---
 

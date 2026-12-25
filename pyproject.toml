@@ -1,0 +1,50 @@
+# CostHub 标准打包元信息。
+#
+# 说明：
+# * 官方内置连接器 / 业务出口随包分发，不需要通过 entry_points 注册；
+# * 社区插件是**独立 Python 包**，在自己的 pyproject.toml 里声明
+#   ``[project.entry-points."costhub.connectors"]`` 或
+#   ``[project.entry-points."costhub.integrations"]`` 即可被主程序发现；
+# * 也可以把插件打成 ZIP，用 Obsidian 风格目录（plugin.json + 入口模块）
+#   安装到 ``data/plugins/<plugin_id>/``。
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "costhub"
+version = "1.0.0"
+description = "CostHub：多数据源费用归集、对账与双端插件化业务出口"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "CostHub" }]
+keywords = ["cost", "billing", "finops", "plugins"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Operating System :: OS Independent",
+]
+
+# 允许按需安装的可选依赖分组：web / excel / aliyun。
+[project.optional-dependencies]
+web = ["fastapi", "uvicorn"]
+excel = ["openpyxl"]
+aliyun = [
+    "alibabacloud_modelstudio20260210>=2.2.5",
+    "alibabacloud_credentials>=1.0.13",
+]
+test = ["pytest"]
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["costhub*", "costhub.*"]
+
+[tool.setuptools.package-data]
+costhub = ["web/static/*", "web/static/**/*"]
+
+# 约定社区插件可声明的 entry_points 组名（社区包在自己的 pyproject 里声明）：
+#   [project.entry-points."costhub.connectors"]
+#   [project.entry-points."costhub.integrations"]

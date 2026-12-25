@@ -32,6 +32,7 @@ from ..core.models import (
     RawRecord,
     register_connector_metadata,
 )
+from ..core.plugins import schema_to_dicts
 from ..core.registry import Registry
 
 # 连接器注册表（第一层）
@@ -111,6 +112,14 @@ class BaseConnector:
     dimension_mapping: Dict[str, str] = {}
     #: 设置页可选的凭证模式（``env`` / ``ak_env`` / ``ak`` / ``api_key_env`` ...）
     credential_modes: List[Any] = []
+    # ---- Phase 3：插件契约元数据 ----
+    #: 连接器遵循的插件 API 版本（与 ``core.plugins.PLUGIN_API_VERSION`` 对应）
+    plugin_api_version: int = 1
+    #: 通用配置 Schema（``core.plugins.FieldSchema`` 的字典形式），
+    #: 驱动设置页自动渲染
+    config_schema: List[Dict[str, Any]] = []
+    #: 一句话说明（供插件市场 / 元信息展示）
+    description: str = ""
 
     def __init__(self, account: str, options: Optional[Dict[str, Any]] = None):
         self.account = account
@@ -321,6 +330,13 @@ class BaseConnector:
                 (m.get("mode") if isinstance(m, dict) else str(m))
                 for m in (getattr(cls, "credential_modes", None) or [])
             ],
+            "description": str(getattr(cls, "description", "") or ""),
+            "config_schema": schema_to_dicts(
+                getattr(cls, "config_schema", None) or []
+            ),
+            "plugin_api_version": int(
+                getattr(cls, "plugin_api_version", 1) or 1
+            ),
         }
 
 
@@ -343,6 +359,30 @@ def register(name: str, cls: Optional[type] = None) -> Any:
         return target
 
     return _deco
+
+
+def register_connector(
+    name: str,
+    cls: type,
+    *,
+    builtin: bool = True,
+    plugin_id: str = "",
+    allow_override: bool = False,
+) -> type:
+    """注册连接器（含来源追踪），并登记其声明的词典元数据。
+
+    供插件管理器加载外部连接器时使用：``builtin=False`` 会触发注册表的
+    防覆盖校验，``plugin_id`` 用于插件禁用 / 卸载时精确摘除。
+    """
+    CONNECTORS.register(
+        name,
+        cls,
+        builtin=builtin,
+        plugin_id=plugin_id,
+        allow_override=allow_override,
+    )
+    _register_metadata(name, cls)
+    return cls
 
 
 def _register_metadata(name: str, cls: type) -> None:
@@ -396,6 +436,7 @@ __all__ = [
     "CONNECTORS",
     "CONNECTOR_ALIASES",
     "register",
+    "register_connector",
     "get_connector_class",
     "create_connector",
     "list_connectors",

@@ -31,6 +31,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from ..core.errors import IntegrationError
 from ..core.models import Expense, compute_dedup_key
+from ..core.plugins import schema_to_dicts
 from ..core.redact import redact_text, redact_url
 from ..core.registry import Registry
 
@@ -261,6 +262,13 @@ class BaseIntegration:
     label: str = "Base"
     #: 需要的 options 键，用于 CLI 做前置校验
     required_options: List[str] = []
+    # ---- Phase 3：插件契约元数据 ----
+    #: 业务出口遵循的插件 API 版本
+    plugin_api_version: int = 1
+    #: 通用配置 Schema（``core.plugins.FieldSchema`` 的字典形式）
+    config_schema: List[Dict[str, Any]] = []
+    #: 一句话说明（供插件市场 / 元信息展示）
+    description: str = ""
 
     def __init__(self, options: Optional[Dict[str, Any]] = None):
         self.options = options or {}
@@ -316,6 +324,26 @@ class BaseIntegration:
                     f"（请检查业务出口的 options）"
                 )
 
+    # ------------------------------------------------------------------ #
+    # 元信息（对标 BaseConnector.metadata）
+    # ------------------------------------------------------------------ #
+    @classmethod
+    def metadata(cls) -> Dict[str, Any]:
+        """业务出口元信息（供 CLI / ``/api/meta`` 展示，不含任何密钥值）。"""
+        return {
+            "name": cls.name,
+            "label": cls.label,
+            "type": cls.name,
+            "description": str(getattr(cls, "description", "") or ""),
+            "required_options": list(cls.required_options or []),
+            "config_schema": schema_to_dicts(
+                getattr(cls, "config_schema", None) or []
+            ),
+            "plugin_api_version": int(
+                getattr(cls, "plugin_api_version", 1) or 1
+            ),
+        }
+
 
 # --------------------------------------------------------------------------- #
 # 注册表
@@ -323,6 +351,24 @@ class BaseIntegration:
 def register(name: str, cls: Optional[type] = None):
     """注册业务出口（转发到 core.Registry）。"""
     return INTEGRATIONS.register(name, cls)
+
+
+def register_integration(
+    name: str,
+    cls: type,
+    *,
+    builtin: bool = True,
+    plugin_id: str = "",
+    allow_override: bool = False,
+) -> type:
+    """注册业务出口（含来源追踪），供插件管理器加载外部出口时使用。"""
+    return INTEGRATIONS.register(
+        name,
+        cls,
+        builtin=builtin,
+        plugin_id=plugin_id,
+        allow_override=allow_override,
+    )
 
 
 def get_integration_class(name: str) -> type:
@@ -350,6 +396,7 @@ __all__ = [
     "IntegrationError",
     "INTEGRATIONS",
     "register",
+    "register_integration",
     "get_integration_class",
     "create_integration",
     "list_integrations",

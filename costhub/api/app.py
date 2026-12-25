@@ -24,6 +24,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import os
 import threading
 import time
@@ -278,6 +279,18 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             "需要安装 fastapi 才能启动 HTTP 服务：pip install fastapi"
         )
     cfg = config or Config.load()
+
+    # 启动时幂等加载社区插件
+    # （单个插件故障已在管理器内部隔离，不影响主进程）
+    try:
+        from ..plugins import load_plugins
+
+        load_plugins(cfg)
+    except Exception as exc:  # noqa: BLE001 - 插件加载失败不得阻断看板启动
+        logging.getLogger(__name__).warning(
+            "[plugins] 加载失败（已忽略，不影响主流程）: %s",
+            redact_text(str(exc)),
+        )
 
     app = FastAPI(
         title="CostHub 费用归集看板",
@@ -923,6 +936,8 @@ def _integration_view(name: str) -> Dict[str, Any]:
         cls = INTEGRATIONS.get(name)
     except KeyError:
         return {"name": name, "label": name, "type": name, "required_options": []}
+    if hasattr(cls, "metadata"):
+        return cls.metadata()
     return {
         "name": name,
         "label": getattr(cls, "label", name),

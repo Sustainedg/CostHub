@@ -290,6 +290,15 @@ class StripeConnector(BaseConnector):
         "page_size": 100,
         "timeout": DEFAULT_TIMEOUT,
     }
+    description = "Stripe 发票与用量费用。"
+    config_schema = [
+        {"key": "base_url", "label": "接口地址", "type": "url", "default": BASE_URL,
+         "group": "general"},
+        {"key": "page_size", "label": "每页条数", "type": "number", "default": 100,
+         "group": "advanced"},
+        {"key": "timeout", "label": "超时（秒）", "type": "number", "default": DEFAULT_TIMEOUT,
+         "group": "advanced"},
+    ]
     credential_fields = ["api_key"]
     txn_scope = "global"
     full_snapshot = False

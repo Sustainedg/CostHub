@@ -217,6 +217,13 @@ class ExcelIntegration(BaseIntegration):
     name = "excel"
     label = "Excel"
     required_options: List[str] = []
+    description = "导出 Excel（明细/汇总/说明）；无 openpyxl 时降级为 CSV。"
+    config_schema = [
+        {"key": "path", "label": "输出路径", "type": "string",
+         "default": DEFAULT_PATH, "group": "general"},
+        {"key": "sheet", "label": "工作表名", "type": "string", "default": "费用明细",
+         "group": "general"},
+    ]
 
     # ------------------------------------------------------------------ #
     def deliver(

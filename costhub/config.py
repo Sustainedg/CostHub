@@ -105,6 +105,14 @@ DEFAULTS: Dict[str, Any] = {
 
     # ---------------- HTTP 服务 ---------------- #
     "server": {"host": "127.0.0.1", "port": 8000},
+
+    # ---------------- 插件系统（Phase 3） ---------------- #
+    "plugins": {
+        "dir": os.path.join("data", "plugins"),
+        "enabled": True,
+        "registry_urls": [],
+        "allow_unverified_zip": True,
+    },
 }
 
 ENV_PREFIX = "COSTHUB_"
@@ -170,6 +178,10 @@ class Config:
     @property
     def integrations(self) -> Dict[str, Any]:
         return dict(self.get("integrations") or {})
+
+    @property
+    def plugins(self) -> Dict[str, Any]:
+        return dict(self.get("plugins") or {})
 
     @property
     def hub(self) -> Dict[str, Any]:

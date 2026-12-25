@@ -127,6 +127,21 @@ class ApiIntegration(BaseIntegration):
     name = "api"
     label = "API"
     required_options: List[str] = ["url"]
+    description = "把费用以 JSON 报文 POST/PUT 给外部系统，按粒度拆批。"
+    config_schema = [
+        {"key": "url", "label": "接口地址", "type": "url", "required": True,
+         "group": "general"},
+        {"key": "method", "label": "请求方法", "type": "select", "default": "POST",
+         "options": ["POST", "PUT"], "group": "general"},
+        {"key": "token", "label": "Bearer Token", "type": "secret",
+         "env_fallback": True, "group": "credential"},
+        {"key": "api_key", "label": "X-API-Key", "type": "secret",
+         "env_fallback": True, "group": "credential"},
+        {"key": "batch_size", "label": "批大小", "type": "number",
+         "default": DEFAULT_BATCH_SIZE, "group": "advanced"},
+        {"key": "timeout", "label": "超时（秒）", "type": "number",
+         "default": DEFAULT_TIMEOUT, "group": "advanced"},
+    ]
 
     # ------------------------------------------------------------------ #
     def deliver(

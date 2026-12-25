@@ -109,6 +109,16 @@ class AnalyticsIntegration(BaseIntegration):
     name = "analytics"
     label = "数据分析"
     required_options: List[str] = []
+    description = "生成 JSON + Markdown 分析报告，按粒度隔离统计。"
+    config_schema = [
+        {"key": "path", "label": "JSON 报告路径", "type": "string",
+         "default": DEFAULT_PATH, "group": "general"},
+        {"key": "markdown_path", "label": "Markdown 报告路径", "type": "string",
+         "default": DEFAULT_MARKDOWN_PATH, "group": "general"},
+        {"key": "granularity", "label": "统计粒度", "type": "select", "default": "",
+         "options": ["", "DAY", "MONTH"],
+         "description": "留空自动（有 DAY 用 DAY）", "group": "general"},
+    ]
 
     # ------------------------------------------------------------------ #
     def deliver(

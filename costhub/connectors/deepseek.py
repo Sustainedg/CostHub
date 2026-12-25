@@ -494,6 +494,13 @@ class DeepSeekConnector(BaseConnector):
     label = "DeepSeek"
     supports_dimensions = False
     default_options = {"base_url": BASE_URL, "timeout": DEFAULT_TIMEOUT}
+    description = "DeepSeek 开放平台（余额快照 / 账单文件）。"
+    config_schema = [
+        {"key": "base_url", "label": "接口地址", "type": "url", "default": BASE_URL,
+         "group": "general"},
+        {"key": "timeout", "label": "超时（秒）", "type": "number", "default": DEFAULT_TIMEOUT,
+         "group": "advanced"},
+    ]
     credential_fields = ["api_key"]
     txn_scope = "global"
     full_snapshot = False

@@ -419,6 +419,26 @@ class SaaSConnector(BaseConnector):
     full_snapshot = False
     dimension_mapping = {"SAAS_APP": "service"}
     credential_modes = [{"mode": "none", "label": "无需凭证（本地账单文件）"}]
+    description = "SaaS 订阅账单导入（CSV / JSON / 固定订阅），无需凭证。"
+    config_schema = [
+        {"key": "currency", "label": "默认币种", "type": "string", "default": "CNY",
+         "group": "general"},
+        {"key": "statement_file", "label": "单个账单文件", "type": "string",
+         "default": None, "group": "general"},
+        {"key": "statements_dir", "label": "账单目录", "type": "string",
+         "default": None,
+         "description": "导入目录里全部 *.csv / *.json", "group": "general"},
+        {"key": "fixed_cost", "label": "固定订阅金额", "type": "number",
+         "default": None,
+         "description": "设置后走固定订阅模式，无需账单文件", "group": "general"},
+        {"key": "billing_cycle", "label": "计费周期", "type": "select",
+         "default": "monthly", "options": ["monthly", "yearly"], "group": "general"},
+        {"key": "app", "label": "SaaS 应用名", "type": "string", "default": None,
+         "description": "固定订阅模式的归属应用，留空用账号名",
+         "group": "general"},
+        {"key": "item", "label": "费用项", "type": "string", "default": None,
+         "group": "advanced"},
+    ]
     capabilities = {
         "granularities": ["DAY", "MONTH"],
         "emits_total": False,

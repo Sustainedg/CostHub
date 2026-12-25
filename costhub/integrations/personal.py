@@ -143,6 +143,17 @@ class PersonalIntegration(BaseIntegration):
     name = "personal"
     label = "个人记账"
     required_options: List[str] = []
+    description = "个人账本：CSV 明细账本 + 纯文本流水账，按 dedup_key 幂等。"
+    config_schema = [
+        {"key": "path", "label": "CSV 账本路径", "type": "string",
+         "default": DEFAULT_CSV_PATH, "group": "general"},
+        {"key": "journal_path", "label": "流水账路径", "type": "string",
+         "default": DEFAULT_JOURNAL_PATH, "group": "general"},
+        {"key": "mode", "label": "输出模式", "type": "select", "default": "csv",
+         "options": ["csv", "ledger_text"], "group": "general"},
+        {"key": "state_path", "label": "幂等状态文件", "type": "string", "default": None,
+         "description": "留空自动使用 <csv>.state.json", "group": "advanced"},
+    ]
 
     # ------------------------------------------------------------------ #
     def deliver(

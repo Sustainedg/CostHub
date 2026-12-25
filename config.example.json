@@ -70,5 +70,12 @@
     }
   },
 
+  "plugins": {
+    "dir": "data/plugins",
+    "enabled": true,
+    "registry_urls": [],
+    "allow_unverified_zip": true
+  },
+
   "server": { "host": "127.0.0.1", "port": 8000 }
 }

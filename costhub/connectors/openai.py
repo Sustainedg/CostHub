@@ -357,6 +357,19 @@ class OpenAIConnector(BaseConnector):
         "limit": 180,
         "timeout": DEFAULT_TIMEOUT,
     }
+    description = "OpenAI 组织级费用与用量（costs / usage 接口）。"
+    config_schema = [
+        {"key": "base_url", "label": "接口地址", "type": "url", "default": BASE_URL,
+         "group": "general"},
+        {"key": "source", "label": "取数来源", "type": "select", "default": "costs",
+         "options": ["costs", "usage"], "group": "general"},
+        {"key": "bucket_width", "label": "时间桶", "type": "string", "default": "1d",
+         "group": "advanced"},
+        {"key": "limit", "label": "每页条数", "type": "number", "default": 180,
+         "group": "advanced"},
+        {"key": "timeout", "label": "超时（秒）", "type": "number", "default": DEFAULT_TIMEOUT,
+         "group": "advanced"},
+    ]
     credential_fields = ["api_key", "organization_id"]
     txn_scope = "global"
     full_snapshot = False

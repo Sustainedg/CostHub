@@ -6,7 +6,15 @@ from pathlib import Path
 
 
 PACKAGE = Path(__file__).resolve().parents[1] / "costhub"
-ENTRY_DEPS = {"core", "accounts", "config", "connectors", "hub", "integrations"}
+ENTRY_DEPS = {
+    "core",
+    "accounts",
+    "config",
+    "connectors",
+    "hub",
+    "integrations",
+    "plugins",
+}
 # 同包内部可以互相引用。跨包例外精确到文件。
 ALLOWED = {
     "__init__": set(),
@@ -18,6 +26,8 @@ ALLOWED = {
     "normalization": {"core"},
     "hub": {"core"},
     "integrations": {"core"},
+    "plugin_sdk": {"core", "connectors", "integrations"},
+    "plugins": {"core", "config", "connectors", "integrations"},
     "api": ENTRY_DEPS | {"jobs"},
     "cli": ENTRY_DEPS | {"jobs"},
     "jobs": ENTRY_DEPS,
@@ -81,6 +91,9 @@ class TestArchitecture(unittest.TestCase):
             ("integrations/sub/x.py", "def send():\n    from ... import hub as h"),
             ("api/app.py", "from sqlite3.dbapi2 import connect"),
             ("cli.py", "import costhub.normalization as n"),
+            ("plugins.py", "from .hub import db"),
+            ("plugins.py", "import sqlite3"),
+            ("plugin_sdk.py", "from .hub import ExpenseHub"),
         ]:
             with self.subTest(path=path, source=source):
                 self.assertTrue(list(violations(Path(path), source)))
