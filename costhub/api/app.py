@@ -26,13 +26,23 @@ import io
 import json
 import logging
 import os
+import re
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 try:  # fastapi 在仅跑 CLI / 单元测试的环境里可以是可选依赖
-    from fastapi import FastAPI, HTTPException, Query, Request, Response
+    from fastapi import (
+        FastAPI,
+        File,
+        HTTPException,
+        Query,
+        Request,
+        Response,
+        UploadFile,
+    )
     from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
     from fastapi.staticfiles import StaticFiles
     from pydantic import BaseModel, ConfigDict, Field
@@ -53,6 +63,7 @@ except ImportError:  # pragma: no cover - 无 fastapi 时仍允许导入 _collec
         return default
 
     FastAPI = HTTPException = Query = Request = Response = None  # type: ignore[assignment]
+    File = UploadFile = None  # type: ignore[assignment]
     FileResponse = JSONResponse = PlainTextResponse = StaticFiles = None  # type: ignore[assignment]
 
 from ..config import Config
@@ -289,6 +300,12 @@ class TargetPushRequest(BaseModel):
     end: Optional[str] = None
     dry_run: bool = False
     force: bool = False
+
+
+class PluginInstallRequest(BaseModel):
+    """从社区插件市场安装 / 升级指定插件。"""
+
+    plugin_id: str
 
 
 # --------------------------------------------------------------------------- #
@@ -726,6 +743,254 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             hub.close()
         return {"items": items}
 
+    # ---------------------------------------------------------------------------- #
+    # 插件市场（Phase 5，全部需要登录）
+    # ---------------------------------------------------------------------------- #
+    @app.get("/api/plugins")
+    def plugins_list():
+        from ..plugins import load_plugins, plugin_references
+
+        try:
+            manager = load_plugins(cfg)
+            items = manager.list_plugins()
+            for item in items:
+                names = [
+                    str(name) for name in (item.get("registered") or []) if name
+                ]
+                if not names and not item.get("builtin"):
+                    names = [str(item.get("id") or "")]
+                refs = plugin_references(
+                    cfg,
+                    str(item.get("id") or ""),
+                    names=names or None,
+                    manager=manager,
+                )
+                item["references"] = refs
+                item["used_by"] = len(refs)
+                item["used_by_count"] = len(refs)
+        except Exception as exc:  # noqa: BLE001 - 统一返回脱敏后的 400
+            raise HTTPException(
+                status_code=400, detail=redact_text(str(exc))
+            ) from exc
+        return {"plugins": items, "items": items, "total": len(items)}
+
+    @app.get("/api/plugins/marketplace")
+    def plugins_marketplace(
+        kind: Optional[str] = Query(None),
+        q: Optional[str] = Query(None),
+        refresh: bool = Query(False),
+    ):
+        from ..plugins import fetch_marketplace_index, load_plugins
+
+        try:
+            index = fetch_marketplace_index(cfg, force_refresh=bool(refresh))
+            manager = load_plugins(cfg)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=400, detail=redact_text(str(exc))
+            ) from exc
+
+        installed: Dict[str, Dict[str, Any]] = {}
+        for item in manager.list_plugins():
+            plugin_id = str(item.get("id") or "")
+            if not plugin_id:
+                continue
+            installed[plugin_id] = {
+                "version": str(item.get("version") or ""),
+                "builtin": bool(item.get("builtin")),
+                "enabled": bool(item.get("enabled", True)),
+            }
+
+        kind_filter = str(kind or "").strip().lower()
+        query = str(q or "").strip().lower()
+        filtered: List[Dict[str, Any]] = []
+        for entry in index.get("plugins") or []:
+            if not isinstance(entry, dict):
+                continue
+            entry_kind = str(entry.get("kind") or "").strip().lower()
+            if kind_filter and entry_kind != kind_filter:
+                continue
+            if query:
+                haystack = " ".join(
+                    [
+                        str(entry.get("id") or ""),
+                        str(entry.get("name") or ""),
+                        str(entry.get("description") or ""),
+                        str(entry.get("author") or ""),
+                        " ".join(str(t) for t in (entry.get("tags") or [])),
+                    ]
+                ).lower()
+                if query not in haystack:
+                    continue
+            item = dict(entry)
+            plugin_id = str(item.get("id") or "")
+            info = installed.get(plugin_id)
+            item["installed"] = bool(info)
+            item["installed_version"] = str((info or {}).get("version") or "")
+            item["builtin"] = bool((info or {}).get("builtin", False))
+            item["enabled"] = (
+                bool((info or {}).get("enabled", False)) if info else False
+            )
+            item["update_available"] = bool(
+                info
+                and not item["builtin"]
+                and _version_is_newer(
+                    item.get("version"), item["installed_version"]
+                )
+            )
+            filtered.append(item)
+        return {
+            "schema_version": index.get("schema_version", 1),
+            "updated_at": index.get("updated_at", ""),
+            "plugins": filtered,
+            "items": filtered,
+            "errors": index.get("errors") or [],
+            "sources": index.get("sources") or [],
+            "cached": bool(index.get("cached", False)),
+            "fetched_at": index.get("fetched_at", ""),
+        }
+
+    @app.post("/api/plugins/install")
+    def plugins_install(req: PluginInstallRequest):
+        from ..plugins import install_from_marketplace
+
+        try:
+            record = install_from_marketplace(cfg, req.plugin_id)
+        except Exception as exc:  # noqa: BLE001 - 安装失败返回 400（已脱敏）
+            raise HTTPException(
+                status_code=400, detail=redact_text(str(exc))
+            ) from exc
+        return {
+            "ok": True,
+            "plugin_id": record.plugin_id,
+            "status": record.status,
+            "plugin": record.to_dict(),
+        }
+
+    @app.post("/api/plugins/upload")
+    async def plugins_upload(file: UploadFile = File(...)):
+        from ..plugins import MAX_PLUGIN_ZIP_BYTES, install_from_zip
+
+        plugins_cfg = cfg.section("plugins")
+        if not bool(plugins_cfg.get("allow_unverified_zip", True)):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "已关闭私有 ZIP 插件上传"
+                    "（config.plugins.allow_unverified_zip=false）"
+                ),
+            )
+        filename = str(getattr(file, "filename", "") or "")
+        if filename and not filename.lower().endswith(".zip"):
+            raise HTTPException(status_code=400, detail="只支持上传 .zip 插件包")
+        try:
+            content = await file.read(MAX_PLUGIN_ZIP_BYTES + 1)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=400, detail=redact_text(str(exc))
+            ) from exc
+        finally:
+            try:
+                await file.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if not content:
+            raise HTTPException(status_code=400, detail="上传的插件 ZIP 为空")
+        if len(content) > MAX_PLUGIN_ZIP_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"插件 ZIP 超过大小上限（{len(content)} > "
+                    f"{MAX_PLUGIN_ZIP_BYTES} 字节）"
+                ),
+            )
+        fd, tmp_path = tempfile.mkstemp(prefix="costhub-upload-", suffix=".zip")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(content)
+            record = install_from_zip(
+                cfg, tmp_path, trust_level="local", source="upload"
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=400, detail=redact_text(str(exc))
+            ) from exc
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        return {
+            "ok": True,
+            "plugin_id": record.plugin_id,
+            "status": record.status,
+            "plugin": record.to_dict(),
+        }
+
+    @app.post("/api/plugins/{plugin_id}/enable")
+    def plugins_enable(plugin_id: str):
+        from ..plugins import load_plugins
+
+        try:
+            manager = load_plugins(cfg)
+            result = manager.enable(plugin_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400, detail=redact_text(str(exc))
+            ) from exc
+        result.setdefault("plugin_id", plugin_id)
+        return result
+
+    @app.post("/api/plugins/{plugin_id}/disable")
+    def plugins_disable(plugin_id: str):
+        from ..plugins import load_plugins
+
+        try:
+            manager = load_plugins(cfg)
+            result = manager.disable(plugin_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400, detail=redact_text(str(exc))
+            ) from exc
+        result.setdefault("plugin_id", plugin_id)
+        return result
+
+    @app.post("/api/plugins/{plugin_id}/check")
+    def plugins_check(plugin_id: str):
+        from ..plugins import load_plugins
+
+        try:
+            manager = load_plugins(cfg)
+            return manager.check_plugin(plugin_id)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=400, detail=redact_text(str(exc))
+            ) from exc
+
+    @app.delete("/api/plugins/{plugin_id}")
+    def plugins_uninstall(plugin_id: str, force: bool = Query(False)):
+        from ..plugins import uninstall_plugin
+
+        try:
+            result = uninstall_plugin(cfg, plugin_id, force=bool(force))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400, detail=redact_text(str(exc))
+            ) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=400, detail=redact_text(str(exc))
+            ) from exc
+        if not result.get("ok"):
+            return JSONResponse(status_code=409, content=result)
+        return result
+
     # ------------------------------------------------------------------ #
     # 健康检查
     # ------------------------------------------------------------------ #
@@ -1092,6 +1357,23 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
 # --------------------------------------------------------------------------- #
 # 辅助
 # --------------------------------------------------------------------------- #
+def _version_key(value: Any) -> Tuple[int, ...]:
+    """把 ``1.2.10`` 之类的版本号提取成整数元组（失败返回空元组）。"""
+    return tuple(int(part) for part in re.findall(r"\d+", str(value or "")))
+
+
+def _version_is_newer(candidate: Any, installed: Any) -> bool:
+    """判断市场版本号是否高于已安装版本（按数字段比较）。"""
+    cand = _version_key(candidate)
+    inst = _version_key(installed)
+    if not cand:
+        return False
+    if not inst:
+        return True
+    size = max(len(cand), len(inst))
+    return cand + (0,) * (size - len(cand)) > inst + (0,) * (size - len(inst))
+
+
 def _connector_view(name: str) -> Dict[str, Any]:
     """连接器元信息（不碰凭证）。"""
     from ..connectors import CONNECTORS

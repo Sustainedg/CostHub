@@ -1,0 +1,41 @@
+{
+  "id": "sample_finance_sink",
+  "name": "示例财务出口",
+  "version": "1.0.0",
+  "kind": "integration",
+  "entrypoint": "plugin:SampleFinanceSinkIntegration",
+  "plugin_api_version": 1,
+  "author": "CostHub 社区",
+  "description": "最小可用财务出口插件：把选定费用按稳定顺序写成 JSON 快照文件。",
+  "homepage": "https://github.com/costhub-plugins/costhub-plugins",
+  "tags": ["example", "finance"],
+  "trust_level": "community",
+  "permissions": {},
+  "config_schema": [
+    {
+      "key": "path",
+      "label": "输出 JSON 路径",
+      "type": "string",
+      "required": true,
+      "default": "out/sample_finance.json",
+      "description": "生成的财务快照文件路径"
+    },
+    {
+      "key": "include_total",
+      "label": "包含合计行",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "key": "granularity",
+      "label": "导出粒度",
+      "type": "select",
+      "default": "",
+      "options": [
+        { "value": "", "label": "不限制（逐行保留原粒度）" },
+        { "value": "DAY", "label": "仅日数据 (DAY)" },
+        { "value": "MONTH", "label": "仅月数据 (MONTH)" }
+      ]
+    }
+  ]
+}

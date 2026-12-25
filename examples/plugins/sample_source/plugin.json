@@ -1,0 +1,40 @@
+{
+  "id": "sample_source",
+  "name": "示例数据源",
+  "version": "1.0.0",
+  "kind": "connector",
+  "entrypoint": "plugin:SampleSourceConnector",
+  "plugin_api_version": 1,
+  "author": "CostHub 社区",
+  "description": "最小可用数据源插件：按日期生成确定性的示例订阅费用，用于学习插件结构与本地联调。",
+  "homepage": "https://github.com/costhub-plugins/costhub-plugins",
+  "tags": ["example", "demo"],
+  "trust_level": "community",
+  "permissions": {},
+  "config_schema": [
+    {
+      "key": "daily_amount",
+      "label": "每日示例金额",
+      "type": "number",
+      "default": 10,
+      "description": "每条示例费用记录的金额（原币）"
+    },
+    {
+      "key": "item_name",
+      "label": "费用项名称",
+      "type": "string",
+      "default": "示例订阅",
+      "placeholder": "示例订阅"
+    },
+    {
+      "key": "billing_cycle",
+      "label": "计费周期",
+      "type": "select",
+      "default": "monthly",
+      "options": [
+        { "value": "monthly", "label": "包月订阅" },
+        { "value": "usage", "label": "按量计费" }
+      ]
+    }
+  ]
+}

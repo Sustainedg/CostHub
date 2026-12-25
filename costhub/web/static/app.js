@@ -39,7 +39,10 @@
     settings: null,
     editingAccount: null,
     editingIntegration: null,
-    editingTarget: null
+    editingTarget: null,
+    installedPlugins: [],
+    marketplacePlugins: [],
+    uploadPluginFile: null
   };
 
   var $ = function (id) { return document.getElementById(id); };
@@ -108,7 +111,29 @@
     topbarUser: $('topbar-user'),
     topbarUsername: $('topbar-username'),
     btnSettings: $('btn-settings'),
+    btnPlugins: $('btn-plugins'),
     btnLogout: $('btn-logout'),
+
+    /* 插件市场 */
+    pluginsModal: $('plugins-modal'),
+    pluginsMask: $('plugins-mask'),
+    pluginsClose: $('plugins-close'),
+    pluginsTabs: $('plugins-tabs'),
+    pluginsHint: $('plugins-hint'),
+    pluginKindFilter: $('plugin-kind-filter'),
+    btnRefreshPlugins: $('btn-refresh-plugins'),
+    installedPluginsList: $('installed-plugins-list'),
+    marketQ: $('market-q'),
+    marketKind: $('market-kind'),
+    btnMarketRefresh: $('btn-market-refresh'),
+    marketHint: $('market-hint'),
+    marketErrors: $('market-errors'),
+    marketplaceList: $('marketplace-list'),
+    pluginDropzone: $('plugin-dropzone'),
+    pluginFileInput: $('plugin-file-input'),
+    btnUploadPlugin: $('btn-upload-plugin'),
+    pluginUploadHint: $('plugin-upload-hint'),
+    pluginUploadLog: $('plugin-upload-log'),
 
     /* 系统设置 */
     settingsModal: $('settings-modal'),
@@ -306,7 +331,10 @@
           }
           var msg = extractDetail(data);
           if (!msg) msg = 'HTTP ' + res.status + ' ' + (res.statusText || '');
-          throw new Error(msg);
+          var err = new Error(msg);
+          err.status = res.status;
+          err.data = data;
+          throw err;
         }
         if (data && typeof data === 'object' && data.detail) {
           throw new Error(extractDetail(data) || '未知错误');
@@ -355,6 +383,7 @@
     bindEvents();
     bindAuthEvents();
     bindSettingsEvents();
+    bindPluginsEvents();
     initDefaults();
     checkAuth();
   }
@@ -2278,6 +2307,538 @@
       els.deliveriesList.innerHTML = html;
     }).catch(function (err) {
       els.deliveriesList.textContent = '加载投递记录失败：' + err.message;
+    });
+  }
+
+  /* ---------------- 插件市场（Phase 5） ---------------- */
+
+  function pluginSourceLabel(source) {
+    var map = {
+      builtin: '内置',
+      marketplace: '市场',
+      zip: '本地 ZIP',
+      upload: '私有上传',
+      entry_points: 'Python 包',
+      local: '本地目录'
+    };
+    return map[source] || (source || '本地');
+  }
+
+  function pluginTrustLabel(trust) {
+    var map = {
+      builtin: '官方内置',
+      official: '官方',
+      verified: '社区认证',
+      community: '社区',
+      local: '本地私有'
+    };
+    return map[trust] || (trust || '本地');
+  }
+
+  function pluginKindLabel(kind) {
+    if (kind === 'connector') return '数据源';
+    if (kind === 'integration') return '财务出口';
+    return kind || '';
+  }
+
+  function pluginRegisteredName(item) {
+    var registered = (item && item.registered) || [];
+    if (registered.length) return String(registered[0]);
+    return String((item && (item.id || item.plugin_id)) || '');
+  }
+
+  function openPluginsModal() {
+    if (!els.pluginsModal) return;
+    els.pluginsModal.hidden = false;
+    switchPluginsTab('installed');
+    loadInstalledPlugins();
+  }
+
+  function closePluginsModal() {
+    if (els.pluginsModal) els.pluginsModal.hidden = true;
+  }
+
+  function switchPluginsTab(tab) {
+    if (!els.pluginsModal) return;
+    var tabs = els.pluginsModal.querySelectorAll('[data-plugin-tab]');
+    var panels = els.pluginsModal.querySelectorAll('[data-plugin-panel]');
+    Array.prototype.forEach.call(tabs, function (btn) {
+      btn.classList.toggle('is-active', btn.getAttribute('data-plugin-tab') === tab);
+    });
+    Array.prototype.forEach.call(panels, function (panel) {
+      panel.hidden = panel.getAttribute('data-plugin-panel') !== tab;
+    });
+    if (tab === 'installed') loadInstalledPlugins();
+    if (tab === 'marketplace') loadMarketplace(false);
+  }
+
+  function loadInstalledPlugins() {
+    if (!els.installedPluginsList) return Promise.resolve();
+    return apiFetch(API_BASE + '/plugins').then(function (data) {
+      state.installedPlugins = Array.isArray(data.plugins)
+        ? data.plugins
+        : (Array.isArray(data.items) ? data.items : []);
+      renderInstalledPlugins();
+    }).catch(function (err) {
+      els.installedPluginsList.innerHTML =
+        '<p class="settings-form__hint">加载插件列表失败：' + escapeHtml(err.message) + '</p>';
+      showError(err.message);
+    });
+  }
+
+  function renderInstalledPlugins() {
+    if (!els.installedPluginsList) return;
+    var kindFilter = els.pluginKindFilter ? els.pluginKindFilter.value : '';
+    var items = (state.installedPlugins || []).filter(function (it) {
+      return !kindFilter || it.kind === kindFilter;
+    });
+    if (els.pluginsHint) {
+      els.pluginsHint.textContent = '共 ' + items.length + ' 个插件（内置随包提供；外部插件可启停、自检与卸载）';
+    }
+    if (!items.length) {
+      els.installedPluginsList.innerHTML =
+        '<p class="settings-form__hint">没有符合条件的插件。</p>';
+      return;
+    }
+    var html = '';
+    items.forEach(function (it) {
+      var id = it.id || it.plugin_id || '';
+      var registered = pluginRegisteredName(it);
+      var kind = it.kind || '';
+      var status = it.status || 'ok';
+      var statusCls = status === 'ok' ? 'badge--ok' : (status === 'error' ? 'badge--danger' : '');
+      var statusText = status === 'ok' ? '正常' : (status === 'error' ? '加载失败' : '已停用');
+      var enabledText = it.enabled ? '启用' : '停用';
+      var versionText = it.version ? ('v' + it.version) : '—';
+      var usedBy = Number(it.used_by || 0);
+      var refs = Array.isArray(it.references) ? it.references : [];
+      var refText = refs.length
+        ? refs.map(function (r) { return (r.type || r.kind || '') + ':' + (r.name || ''); }).join('、')
+        : '未被账号或财务目标引用';
+      var canConfigure = !!it.enabled && status === 'ok';
+      html += '<div class="card-item">' +
+        '<div class="card-item__head">' +
+        '<span class="card-item__name">' + escapeHtml(it.name || id) + '</span>' +
+        '<span class="badge badge--accent">' + escapeHtml(pluginKindLabel(kind)) + '</span>' +
+        '<span class="badge">' + escapeHtml(id) + '</span>' +
+        '<span class="badge">' + escapeHtml(versionText) + '</span>' +
+        '<span class="badge">' + escapeHtml(pluginSourceLabel(it.source)) + '</span>' +
+        '<span class="badge ' + statusCls + '">' + escapeHtml(statusText) + '</span>' +
+        '<span class="badge">' + escapeHtml(pluginTrustLabel(it.trust_level)) + '</span>' +
+        '<span class="badge' + (it.enabled ? ' badge--ok' : '') + '">' + enabledText + '</span>' +
+        '</div>' +
+        '<div class="card-item__meta">' +
+        escapeHtml(it.description || '（无描述）') +
+        '<br>注册名：' + escapeHtml(registered) +
+        '　引用：' + usedBy + ' 处' +
+        (refs.length ? '（' + escapeHtml(refText) + '）' : '') +
+        '</div>' +
+        (it.error ? '<div class="card-item__meta">错误：' + escapeHtml(it.error) + '</div>' : '') +
+        '<div class="card-item__actions">' +
+        (it.builtin
+          ? '<span class="badge">内置插件</span>'
+          : '<button type="button" class="btn btn--sm" data-plugin-action="' + (it.enabled ? 'disable' : 'enable') +
+            '" data-plugin-id="' + escapeHtml(id) + '">' + (it.enabled ? '停用' : '启用') + '</button>') +
+        '<button type="button" class="btn btn--sm" data-plugin-action="check" data-plugin-id="' +
+        escapeHtml(id) + '">自检</button>' +
+        '<button type="button" class="btn btn--sm" data-plugin-action="configure" data-plugin-kind="' +
+        escapeHtml(kind) + '" data-plugin-registered="' + escapeHtml(registered) + '"' +
+        (canConfigure ? '' : ' disabled title="插件未启用或加载失败，无法配置"') + '>' +
+        (kind === 'connector' ? '去配置账号' : '去配置财务目标') + '</button>' +
+        (it.builtin
+          ? ''
+          : '<button type="button" class="btn btn--sm btn--danger" data-plugin-action="uninstall" data-plugin-id="' +
+            escapeHtml(id) + '">卸载</button>') +
+        '</div></div>';
+    });
+    els.installedPluginsList.innerHTML = html;
+  }
+
+  function goConfigurePlugin(kind, name) {
+    closePluginsModal();
+    if (!els.settingsModal) return;
+    els.settingsModal.hidden = false;
+    if (kind === 'connector') {
+      switchSettingsTab('accounts');
+      loadTargets().catch(function () {});
+      loadSettings().then(function () {
+        openAccountForm(null);
+        if (els.accConnector) {
+          Array.prototype.forEach.call(els.accConnector.options, function (opt) {
+            if (opt.value === name) els.accConnector.value = name;
+          });
+        }
+        applyAccountModeVisibility();
+        renderAccountSchema(els.accConnector ? els.accConnector.value : name, {});
+      }).catch(function () {});
+    } else {
+      switchSettingsTab('targets');
+      loadDeliveries().catch(function () {});
+      loadSettings().then(function () {
+        return loadTargets();
+      }).then(function () {
+        openTargetForm(null);
+        if (els.targetIntegration) {
+          Array.prototype.forEach.call(els.targetIntegration.options, function (opt) {
+            if (opt.value === name) els.targetIntegration.value = name;
+          });
+        }
+        renderTargetSchema(els.targetIntegration ? els.targetIntegration.value : name, {});
+      }).catch(function () {});
+    }
+  }
+
+  function onInstalledPluginsClick(e) {
+    var btn = e.target.closest('button[data-plugin-action]');
+    if (!btn) return;
+    var action = btn.getAttribute('data-plugin-action');
+    var id = btn.getAttribute('data-plugin-id') || '';
+    if (action === 'configure') {
+      goConfigurePlugin(
+        btn.getAttribute('data-plugin-kind') || '',
+        btn.getAttribute('data-plugin-registered') || id
+      );
+      return;
+    }
+    if (action === 'enable' || action === 'disable') {
+      busy(btn, true);
+      apiFetch(API_BASE + '/plugins/' + encodeURIComponent(id) + '/' + action, {
+        method: 'POST'
+      }).then(function (data) {
+        showToast(action === 'enable' ? '插件已启用' : '插件已停用');
+        loadInstalledPlugins();
+        loadMeta().catch(function () {});
+        if (data && data.status === 'error') showError(data.error || '插件加载失败');
+      }).catch(function (err) {
+        showError(err.message);
+      }).then(function () { busy(btn, false); });
+      return;
+    }
+    if (action === 'check') {
+      busy(btn, true);
+      apiFetch(API_BASE + '/plugins/' + encodeURIComponent(id) + '/check', {
+        method: 'POST'
+      }).then(function (result) {
+        if (result && result.ok) {
+          showToast('自检通过：' + id);
+        } else {
+          var errors = (result && result.errors) || [];
+          showError('自检未通过：' + (errors.length ? errors.join('；') : id));
+        }
+      }).catch(function (err) {
+        showError(err.message);
+      }).then(function () { busy(btn, false); });
+      return;
+    }
+    if (action === 'uninstall') {
+      if (!window.confirm('确定卸载插件「' + id + '」吗？将删除其目录并从注册表摘除。')) return;
+      var deletePlugin = function (force, button) {
+        busy(button, true);
+        apiFetch(
+          API_BASE + '/plugins/' + encodeURIComponent(id) + (force ? '?force=1' : ''),
+          { method: 'DELETE' }
+        ).then(function () {
+          busy(button, false);
+          showToast('插件已卸载');
+          loadInstalledPlugins();
+          loadMeta().catch(function () {});
+        }).catch(function (err) {
+          busy(button, false);
+          if (!force && err && err.status === 409 && err.data &&
+              Array.isArray(err.data.references)) {
+            var lines = err.data.references.map(function (r) {
+              return (r.type || r.kind || '引用') + '：' + (r.name || '');
+            }).join('\n');
+            if (window.confirm('插件仍被以下配置引用：\n' + lines + '\n\n确认强制卸载吗？')) {
+              deletePlugin(true, button);
+            }
+            return;
+          }
+          showError(err.message);
+        });
+      };
+      deletePlugin(false, btn);
+    }
+  }
+
+  function loadMarketplace(forceRefresh) {
+    if (!els.marketplaceList) return Promise.resolve();
+    var params = new URLSearchParams();
+    if (els.marketKind && els.marketKind.value) params.set('kind', els.marketKind.value);
+    if (els.marketQ && els.marketQ.value.trim()) params.set('q', els.marketQ.value.trim());
+    if (forceRefresh) params.set('refresh', '1');
+    if (els.marketHint) els.marketHint.textContent = '正在加载市场索引…';
+    return apiFetch(API_BASE + '/plugins/marketplace?' + params.toString())
+      .then(function (data) {
+        state.marketplacePlugins = Array.isArray(data.plugins) ? data.plugins : [];
+        renderMarketplace(data);
+      }).catch(function (err) {
+        if (els.marketHint) els.marketHint.textContent = '市场索引加载失败';
+        els.marketplaceList.innerHTML =
+          '<p class="settings-form__hint">加载失败：' + escapeHtml(err.message) + '</p>';
+        showError(err.message);
+      });
+  }
+
+  function renderMarketplace(data) {
+    if (!els.marketplaceList) return;
+    var items = state.marketplacePlugins || [];
+    var errors = (data && data.errors) || [];
+    if (els.marketErrors) {
+      if (errors.length) {
+        els.marketErrors.hidden = false;
+        els.marketErrors.innerHTML = errors.map(function (err) {
+          return '<div class="check-results__row">' +
+            '<span class="badge badge--danger">索引源不可达</span>' +
+            '<span class="check-results__name">' + escapeHtml(err.url || '') + '</span>' +
+            '<span class="check-results__msg">' + escapeHtml(err.message || '') + '</span>' +
+            '</div>';
+        }).join('');
+      } else {
+        els.marketErrors.hidden = true;
+        els.marketErrors.innerHTML = '';
+      }
+    }
+    if (els.marketHint) {
+      var sourceCount = ((data && data.sources) || []).length;
+      var cached = data && data.cached ? '（命中缓存）' : '';
+      var updated = (data && data.updated_at) ? (' · 索引更新：' + data.updated_at) : '';
+      els.marketHint.textContent = '共 ' + items.length + ' 个社区插件 · ' +
+        sourceCount + ' 个索引源' + cached + updated;
+    }
+    if (!items.length) {
+      els.marketplaceList.innerHTML =
+        '<p class="settings-form__hint">没有匹配的社区插件；可在 config.json 的 plugins.registry_urls 配置市场索引源。</p>';
+      return;
+    }
+    var html = '';
+    items.forEach(function (it) {
+      var id = it.id || '';
+      var trust = it.trust_level || 'community';
+      var trustCls = (trust === 'official' || trust === 'verified') ? 'badge--accent' : '';
+      var perms = it.permissions && it.permissions.network;
+      var networkText = (Array.isArray(perms) && perms.length)
+        ? perms.join('、')
+        : '无网络权限声明';
+      var actionHtml;
+      if (it.installed && it.update_available) {
+        actionHtml = '<button type="button" class="btn btn--sm btn--primary" data-market-action="install" data-market-id="' +
+          escapeHtml(id) + '">升级到 v' + escapeHtml(it.version || '') + '</button>';
+      } else if (it.installed) {
+        actionHtml = '<button type="button" class="btn btn--sm" disabled>已安装</button>';
+      } else {
+        actionHtml = '<button type="button" class="btn btn--sm btn--primary" data-market-action="install" data-market-id="' +
+          escapeHtml(id) + '">安装</button>';
+      }
+      html += '<div class="card-item">' +
+        '<div class="card-item__head">' +
+        '<span class="card-item__name">' + escapeHtml(it.name || id) + '</span>' +
+        '<span class="badge badge--accent">' + escapeHtml(pluginKindLabel(it.kind)) + '</span>' +
+        '<span class="badge ' + trustCls + '">' + escapeHtml(pluginTrustLabel(trust)) + '</span>' +
+        '<span class="badge">v' + escapeHtml(it.version || '?') + '</span>' +
+        '</div>' +
+        '<div class="card-item__meta">' +
+        escapeHtml(it.description || '（无描述）') +
+        '<br>ID：' + escapeHtml(id) +
+        '　作者：' + escapeHtml(it.author || '—') +
+        (it.installed_version ? '　已装：v' + escapeHtml(it.installed_version) : '') +
+        '<br><span class="plugin-permissions">网络权限：' + escapeHtml(networkText) + '</span>' +
+        '</div>' +
+        '<div class="card-item__actions">' +
+        actionHtml +
+        (it.homepage && /^https?:\/\//i.test(it.homepage)
+          ? '<a class="btn btn--sm" href="' + escapeHtml(it.homepage) +
+          '" target="_blank" rel="noopener noreferrer">主页</a>' : '') +
+        '</div></div>';
+    });
+    els.marketplaceList.innerHTML = html;
+  }
+
+  function installMarketplacePlugin(pluginId, btn) {
+    if (!pluginId) return;
+    busy(btn, true);
+    showToast('正在安装 ' + pluginId + '…');
+    apiFetch(API_BASE + '/plugins/install', {
+      method: 'POST',
+      body: { plugin_id: pluginId }
+    }).then(function (data) {
+      showToast('插件已安装：' + ((data && data.plugin_id) || pluginId));
+      loadInstalledPlugins();
+      loadMarketplace(false);
+      loadMeta().catch(function () {});
+    }).catch(function (err) {
+      showError(err.message);
+    }).then(function () { busy(btn, false); });
+  }
+
+  function setUploadPluginFile(file) {
+    if (!els.pluginFileInput || !els.btnUploadPlugin) return;
+    if (!file) {
+      state.uploadPluginFile = null;
+      els.btnUploadPlugin.disabled = true;
+      if (els.pluginUploadHint) els.pluginUploadHint.textContent = '请选择 .zip 插件包';
+      return;
+    }
+    if (!/\.zip$/i.test(file.name || '')) {
+      state.uploadPluginFile = null;
+      els.btnUploadPlugin.disabled = true;
+      if (els.pluginUploadHint) els.pluginUploadHint.textContent = '只支持 .zip 插件包';
+      showError('只支持 .zip 插件包');
+      return;
+    }
+    state.uploadPluginFile = file;
+    els.btnUploadPlugin.disabled = false;
+    if (els.pluginUploadHint) {
+      els.pluginUploadHint.textContent = '已选择：' + file.name +
+        '（' + (Number(file.size || 0) / 1024).toFixed(1) + ' KB）';
+    }
+  }
+
+  function appendUploadLog(message, kind) {
+    if (!els.pluginUploadLog) return;
+    els.pluginUploadLog.hidden = false;
+    var row = document.createElement('div');
+    row.className = 'check-results__row';
+    var badge = document.createElement('span');
+    badge.className = 'badge ' + (kind === 'error' ? 'badge--danger' : (kind === 'ok' ? 'badge--ok' : ''));
+    badge.textContent = kind === 'error' ? '失败' : (kind === 'ok' ? '成功' : '信息');
+    var msg = document.createElement('span');
+    msg.className = 'check-results__msg';
+    msg.textContent = message;
+    row.appendChild(badge);
+    row.appendChild(msg);
+    els.pluginUploadLog.appendChild(row);
+  }
+
+  function uploadSelectedPlugin() {
+    var file = state.uploadPluginFile;
+    if (!file) {
+      showError('请先选择 .zip 插件包');
+      return;
+    }
+    if (els.pluginUploadLog) {
+      els.pluginUploadLog.innerHTML = '';
+      els.pluginUploadLog.hidden = true;
+    }
+    appendUploadLog('开始上传：' + file.name, 'info');
+    appendUploadLog('服务端校验：SHA256 / ZipSlip / AST 导入边界 / API 版本', 'info');
+    busy(els.btnUploadPlugin, true);
+    var form = new FormData();
+    form.append('file', file, file.name);
+    fetch(API_BASE + '/plugins/upload', { method: 'POST', body: form })
+      .then(function (res) {
+        return res.text().then(function (text) {
+          var data = null;
+          if (text) {
+            try { data = JSON.parse(text); } catch (e) { data = null; }
+          }
+          if (res.status === 401) showGate('login');
+          if (!res.ok) {
+            var msg = extractDetail(data) || ('HTTP ' + res.status);
+            throw new Error(msg);
+          }
+          return data || {};
+        });
+      })
+      .then(function (data) {
+        appendUploadLog(
+          '安装成功：' + (data.plugin_id || '') + '（状态：' + (data.status || 'ok') + '）',
+          'ok'
+        );
+        appendUploadLog('已热加载进注册表，可立即在账号 / 财务目标中配置。', 'ok');
+        showToast('私有插件已安装 ✅');
+        state.uploadPluginFile = null;
+        if (els.pluginFileInput) els.pluginFileInput.value = '';
+        els.btnUploadPlugin.disabled = true;
+        if (els.pluginUploadHint) els.pluginUploadHint.textContent = '上传前会校验 SHA256、ZipSlip、AST 导入边界与 API 版本。';
+        loadInstalledPlugins();
+        loadMeta().catch(function () {});
+      })
+      .catch(function (err) {
+        appendUploadLog('安装失败：' + err.message, 'error');
+        showError(err.message);
+      })
+      .then(function () { busy(els.btnUploadPlugin, false); });
+  }
+
+  function bindPluginsEvents() {
+    if (!els.pluginsModal) return;
+    if (els.btnPlugins) els.btnPlugins.addEventListener('click', openPluginsModal);
+    if (els.pluginsClose) els.pluginsClose.addEventListener('click', closePluginsModal);
+    if (els.pluginsMask) els.pluginsMask.addEventListener('click', closePluginsModal);
+    if (els.pluginsTabs) {
+      els.pluginsTabs.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-plugin-tab]');
+        if (btn) switchPluginsTab(btn.getAttribute('data-plugin-tab'));
+      });
+    }
+    if (els.pluginKindFilter) {
+      els.pluginKindFilter.addEventListener('change', renderInstalledPlugins);
+    }
+    if (els.btnRefreshPlugins) {
+      els.btnRefreshPlugins.addEventListener('click', function () { loadInstalledPlugins(); });
+    }
+    if (els.installedPluginsList) {
+      els.installedPluginsList.addEventListener('click', onInstalledPluginsClick);
+    }
+    if (els.btnMarketRefresh) {
+      els.btnMarketRefresh.addEventListener('click', function () { loadMarketplace(true); });
+    }
+    if (els.marketKind) {
+      els.marketKind.addEventListener('change', function () { loadMarketplace(false); });
+    }
+    if (els.marketQ) {
+      var searchTimer = null;
+      els.marketQ.addEventListener('input', function () {
+        if (searchTimer) clearTimeout(searchTimer);
+        searchTimer = setTimeout(function () { loadMarketplace(false); }, 280);
+      });
+    }
+    if (els.marketplaceList) {
+      els.marketplaceList.addEventListener('click', function (e) {
+        var btn = e.target.closest('button[data-market-action="install"]');
+        if (!btn) return;
+        installMarketplacePlugin(btn.getAttribute('data-market-id') || '', btn);
+      });
+    }
+    if (els.pluginDropzone) {
+      ['dragenter', 'dragover'].forEach(function (evt) {
+        els.pluginDropzone.addEventListener(evt, function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          els.pluginDropzone.classList.add('is-dragover');
+        });
+      });
+      ['dragleave', 'drop'].forEach(function (evt) {
+        els.pluginDropzone.addEventListener(evt, function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          els.pluginDropzone.classList.remove('is-dragover');
+        });
+      });
+      els.pluginDropzone.addEventListener('drop', function (e) {
+        var files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files.length) setUploadPluginFile(files[0]);
+      });
+      els.pluginDropzone.addEventListener('click', function (e) {
+        if (e.target !== els.pluginFileInput && els.pluginFileInput) {
+          els.pluginFileInput.click();
+        }
+      });
+    }
+    if (els.pluginFileInput) {
+      els.pluginFileInput.addEventListener('change', function () {
+        var files = els.pluginFileInput.files;
+        setUploadPluginFile(files && files.length ? files[0] : null);
+      });
+    }
+    if (els.btnUploadPlugin) {
+      els.btnUploadPlugin.addEventListener('click', uploadSelectedPlugin);
+    }
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && els.pluginsModal && !els.pluginsModal.hidden) {
+        closePluginsModal();
+      }
     });
   }
 

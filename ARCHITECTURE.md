@@ -56,7 +56,7 @@
 | 财务目标配置 | `costhub/targets.py` | 多实例目标（`targets.json`）：读写、`*_env` 解析、按出口 schema 脱敏 | 只依赖 `core` / `integrations`；不访问 Hub / SQLite / 连接器 |
 | 内核 | `costhub/core/` | `RawRecord` / `Expense` 模型、注册表、错误类型 | 零依赖，任何层都可 import |
 | 插件 SDK | `costhub/plugin_sdk.py` | 社区插件唯一稳定公开入口（重导出基类 / 模型 / HTTP 工具 / 脱敏） | 只依赖 `core` / `connectors` / `integrations` |
-| 插件内核 | `costhub/plugins.py` | 插件发现 / 静态审计 / 加载 / 启停 / 自检（目录 + entry_points 双通道） | 不导入 `hub` / `sqlite3`；单插件故障隔离 |
+| 插件内核 | `costhub/plugins.py` | 插件发现 / 静态审计 / 加载 / 启停 / 自检、市场索引缓存、ZIP 安全安装 / 升级 / 卸载（目录 + entry_points 双通道） | 不导入 `hub` / `sqlite3`；单插件故障隔离；外部插件不得覆盖内置项 |
 | 接口 | `costhub/api/`, `costhub/cli.py` | HTTP / 命令行编排、登录鉴权、可视化系统设置 | 只做参数校验与编排，不含业务口径；设置脱敏后读写配置/账号文件 |
 | 展示 | `costhub/web/static/` | 看板前端（原生 JS + ECharts，无构建步骤） | 只依赖 `/api/*` 契约 |
 
@@ -436,6 +436,31 @@ class BaseIntegration:
 - **启动加载**：`cli.py` 与 `api/app.py::create_app()` 启动时幂等调用
   `load_plugins(cfg)`；CLI 另有 `python -m costhub plugins list|enable|disable|check`。
 
+### 社区插件市场与安全安装（Phase 5）
+
+- **市场索引协议**：`index.json`（`schema_version` / `updated_at` / `plugins[]`，
+  条目含 `id` / `kind` / `version` / `download_url` / `sha256` / `trust_level` /
+  `permissions` 等）。`fetch_marketplace_index(cfg, force_refresh=False)` 拉取
+  `config.plugins.registry_urls` 全部来源并按 `id` 合并去重，单源失败记入
+  `errors` 后继续；结果缓存到 `<plugins.dir>/marketplace_cache.json`，默认 TTL 300s。
+- **安全安装**：`install_from_zip()` 依次校验 ZIP 体积（10MB）、合法 ZIP、
+  可选 `expected_sha256`、ZipSlip（绝对路径 / `..`）、符号链接、解压总大小、
+  唯一 `plugin.json`、`PluginManifest` / `plugin_api_version`、
+  `audit_plugin_source()` AST 边界、内置插件 / 注册名防覆盖，随后在
+  `<plugins.dir>` 内原子替换目录（同 `plugin_id` 升级先备份旧目录，失败回滚）、
+  写入 `installed.json` 并 `manager.reload()` 热加载。
+- **市场安装**：`install_from_marketplace(cfg, plugin_id)` 查索引 → 下载 Release ZIP →
+  强制校验 `sha256`，并校验清单 `id` / `kind` 与索引条目一致 → 调用 `install_from_zip()`。
+  索引源与下载 URL（含重定向目标）仅允许 `http/https`，`homepage` 非 HTTP(S) 会被置空。
+- **卸载与引用检查**：`uninstall_plugin(cfg, plugin_id, force=False)` 扫描
+  `accounts.json` 的 `connector` 与 `targets.json` 的 `integration` 引用；
+  未传 `force=True` 且仍有引用时返回 `{"ok": false, "references": [...]}` 不修改任何文件，
+  确认后从注册表摘除并删除插件目录与状态记录。
+- **Web / API**：顶部「插件市场」提供已安装 / 社区市场 / 上传私有插件三视图；
+  `/api/plugins*` 全部受登录鉴权保护，私有上传受 `plugins.allow_unverified_zip`
+  与大小限制控制。社区示例见 `examples/plugins/`，开发与上架流程见
+  `docs/插件开发指南.md`。
+
 ---
 
 ## 5. 存储
@@ -500,6 +525,12 @@ SQLite（WAL 模式），单文件，默认 `data/costhub.db`。
 | PUT/DELETE | `/api/targets/{target_id}` | 新增 / 更新 / 删除财务目标（`scope` 与 `options` 校验、secret 掩码保留） |
 | POST | `/api/targets/{target_id}/push` | 触发目标投递（`start` / `end` / `dry_run` / `force`） |
 | GET | `/api/deliveries` | 投递账本日志（`target_id` / `status` / `limit`，按目标隔离） |
+| GET | `/api/plugins` | 已安装插件（内置 + 外部，含状态 / 版本 / 信任等级 / `used_by` 引用计数） |
+| GET | `/api/plugins/marketplace` | 社区插件市场目录（`kind` / `q` / `refresh=1`） |
+| POST | `/api/plugins/install` | 从市场安装 / 升级插件（强制校验 SHA256） |
+| POST | `/api/plugins/upload` | 上传私有插件 ZIP（受 `allow_unverified_zip` 与 10MB 限制） |
+| POST | `/api/plugins/{plugin_id}/enable` / `disable` / `check` | 插件启停与在线静态审计 / 自检 |
+| DELETE | `/api/plugins/{plugin_id}` | 卸载外部插件（`?force=1`；被引用时 409 + 引用列表） |
 
 `/api/summary` 除了新字段，还保留了一组**兼容旧看板**的别名键
 （`series` / `total` / `currency` / `by_dimension`），

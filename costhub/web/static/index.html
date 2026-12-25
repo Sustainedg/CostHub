@@ -31,6 +31,7 @@
       <button type="button" id="btn-refresh" class="btn">刷新</button>
       <span class="topbar__user" id="topbar-user" hidden>
         <span class="topbar__username" id="topbar-username"></span>
+        <button type="button" id="btn-plugins" class="btn btn--sm">插件市场</button>
         <button type="button" id="btn-settings" class="btn btn--sm">系统设置</button>
         <button type="button" id="btn-logout" class="btn btn--sm">退出登录</button>
       </span>
@@ -628,6 +629,83 @@
               <span class="settings-form__hint" id="pwd-hint"></span>
             </div>
           </form>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 插件市场（Phase 5） -->
+<div id="plugins-modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="plugins-title">
+  <div class="modal__mask" id="plugins-mask"></div>
+  <div class="modal__dialog">
+    <header class="modal__head">
+      <div>
+        <h2 class="modal__title" id="plugins-title">插件市场</h2>
+        <p class="modal__sub" id="plugins-sub">浏览、安装、启停与自检数据源插件和财务出口插件</p>
+      </div>
+      <button type="button" class="modal__close" id="plugins-close" aria-label="关闭">×</button>
+    </header>
+
+    <div class="settings">
+      <nav class="settings__nav" id="plugins-tabs" aria-label="插件市场分类">
+        <button type="button" class="settings__tab is-active" data-plugin-tab="installed">已安装插件</button>
+        <button type="button" class="settings__tab" data-plugin-tab="marketplace">社区插件市场</button>
+        <button type="button" class="settings__tab" data-plugin-tab="upload">上传私有插件</button>
+      </nav>
+
+      <div class="settings__body">
+        <!-- 已安装插件 -->
+        <section data-plugin-panel="installed">
+          <div class="settings-toolbar">
+            <label class="field field--inline">
+              <span class="field__label">类型</span>
+              <select class="field__control" id="plugin-kind-filter">
+                <option value="">全部插件</option>
+                <option value="connector">数据源 (connector)</option>
+                <option value="integration">财务出口 (integration)</option>
+              </select>
+            </label>
+            <button type="button" class="btn" id="btn-refresh-plugins">刷新已安装</button>
+            <span class="settings-form__hint" id="plugins-hint">内置插件随包提供；外部插件可启停、自检与卸载。</span>
+          </div>
+          <div id="installed-plugins-list" class="cards"></div>
+        </section>
+
+        <!-- 社区插件市场 -->
+        <section data-plugin-panel="marketplace" hidden>
+          <div class="settings-toolbar">
+            <input class="field__control" id="market-q" placeholder="搜索名称、作者、标签…">
+            <select class="field__control" id="market-kind">
+              <option value="">全部类型</option>
+              <option value="connector">数据源 (connector)</option>
+              <option value="integration">财务出口 (integration)</option>
+            </select>
+            <button type="button" class="btn" id="btn-market-refresh">刷新市场索引</button>
+            <span class="settings-form__hint" id="market-hint"></span>
+          </div>
+          <div id="market-errors" class="check-results" hidden></div>
+          <div id="marketplace-list" class="cards"></div>
+        </section>
+
+        <!-- 上传私有插件 -->
+        <section data-plugin-panel="upload" hidden>
+          <div class="settings-block">
+            <h3 class="subform__title">上传企业自研 / 私有插件 ZIP</h3>
+            <div id="plugin-dropzone" class="dropzone">
+              <input type="file" id="plugin-file-input" accept=".zip,application/zip">
+              <p class="dropzone__hint">拖拽 <code>.zip</code> 到此处，或点击选择文件（最大 10MB）</p>
+            </div>
+            <div class="settings-form__actions">
+              <button type="button" class="btn btn--primary" id="btn-upload-plugin" disabled>上传并安装</button>
+              <span class="settings-form__hint" id="plugin-upload-hint">上传前会校验 SHA256、ZipSlip、AST 导入边界与 API 版本。</span>
+            </div>
+          </div>
+          <div class="settings-block">
+            <h4 class="subform__subtitle">安装校验日志</h4>
+            <div id="plugin-upload-log" class="check-results" hidden></div>
+          </div>
+          <p class="settings-form__hint">私有 ZIP 上传开关由 config.json 的 <code>plugins.allow_unverified_zip</code> 控制；生产环境建议优先使用带 SHA256 的市场索引。</p>
         </section>
       </div>
     </div>

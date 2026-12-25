@@ -44,10 +44,15 @@ from .core.plugins import (
 from .core.redact import redact_text, redact_url
 from .integrations.base import (
     BaseIntegration,
+    ensure_parent,
+    format_number,
     granularity_breakdown,
     http_post_json,
+    load_delivered,
     pick_granularity,
+    save_delivered,
     split_new,
+    state_file_path,
 )
 
 __all__ = [
@@ -72,6 +77,11 @@ __all__ = [
     "split_new",
     "granularity_breakdown",
     "http_post_json",
+    "load_delivered",
+    "save_delivered",
+    "state_file_path",
+    "ensure_parent",
+    "format_number",
     # HTTP 工具
     "request_json",
     "paginate",

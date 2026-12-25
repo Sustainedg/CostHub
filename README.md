@@ -663,6 +663,46 @@ python -m costhub plugins disable <id>    # 禁用并从注册表摘除
 python -m costhub plugins check   <id>    # 静态审计 + 元信息 / 脱敏自检
 ```
 
+### 插件市场（Phase 5）
+
+`costhub/plugins.py` 在插件内核之上提供完整的社区市场生命周期：
+
+- **市场索引**：`fetch_marketplace_index(cfg, force_refresh=False)` 拉取
+  `config.plugins.registry_urls` 指向的 `index.json` 并合并去重，结果缓存到
+  `<plugins.dir>/marketplace_cache.json`（默认 TTL 300 秒）；单源不可达只记入
+  `errors` 并继续使用其它源 / 旧缓存，不会拖垮页面。
+- **安装 / 升级**：`install_from_zip(cfg, zip_path, expected_sha256=..., trust_level=..., source=...)`
+  校验体积、SHA256、ZipSlip / 符号链接、唯一 `plugin.json`、API 版本、AST 导入边界
+  与防覆盖内置项后原子替换目录并热加载；`install_from_marketplace(cfg, plugin_id)`
+  查索引 → 下载 Release ZIP → 强制校验 SHA256，并校验 ZIP 内清单 `id` / `kind` 与索引
+  条目一致 → 安装。市场索引源与下载 URL 仅允许 `http/https`（含重定向目标），
+  `homepage` 非 HTTP(S) 会被过滤；同 `plugin_id` 升级会先备份旧目录，失败自动回滚。
+- **卸载**：`uninstall_plugin(cfg, plugin_id, force=False)` 检查 `accounts.json` 与
+  `targets.json` 引用；被引用且未传 `force=True` 时返回 `{"ok": false, "references": [...]}`
+  并拒绝删除；确认后摘除注册项、删除插件目录并清理 `installed.json`。
+- **Web 插件市场**：看板顶部「插件市场」提供「已安装插件 / 社区插件市场 / 上传私有插件」
+  三个视图，支持按类型筛选、搜索、一键安装 / 升级、启停、自检、卸载、引用计数、
+  快捷跳转配置账号 / 财务目标，以及拖拽上传私有 `.zip` 并展示安装校验日志。
+
+HTTP API（全部需要登录，不加入 `OPEN_API_PATHS`）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/plugins` | 已安装插件（内置 + 外部），含 `enabled` / `status` / `error` / `version` / `trust_level` / `used_by` 引用计数 |
+| GET | `/api/plugins/marketplace` | 市场目录（`kind` / `q` / `refresh=1`），标注 `installed` / `installed_version` / `update_available` |
+| POST | `/api/plugins/install` | 从市场安装或升级（`{"plugin_id": "..."}`） |
+| POST | `/api/plugins/upload` | 上传私有 `.zip`（受 `plugins.allow_unverified_zip` 控制，10MB 上限） |
+| POST | `/api/plugins/{plugin_id}/enable` / `disable` | 启用 / 停用外部插件 |
+| POST | `/api/plugins/{plugin_id}/check` | 在线静态审计 + 契约 / 脱敏自检 |
+| DELETE | `/api/plugins/{plugin_id}` | 卸载插件（支持 `?force=1`；被引用时返回 409 + 引用列表） |
+
+社区插件示例与开发指南：
+
+- [examples/plugins/sample_source](examples/plugins/sample_source)：最小数据源插件；
+- [examples/plugins/sample_finance_sink](examples/plugins/sample_finance_sink)：最小财务出口插件；
+- [docs/插件开发指南.md](docs/插件开发指南.md)：SDK 用法、`plugin.json` / `config_schema`、
+  本地自测、ZIP 打包、上架 `costhub-plugins` 索引仓库与 GitHub Actions 审核模板。
+
 ### 配置
 
 `config.json` 新增 `plugins` 分节（模板见 `config.example.json`）：
@@ -689,7 +729,8 @@ python -m costhub serve --host 127.0.0.1 --port 8000
 ```
 
 打开 http://127.0.0.1:8000/ 就是看板：首次初始化管理员，之后登录使用；KPI、趋势折线、
-供应商占比、账号消费、业务化明细表、一键采集、一键推送、可视化系统设置（配置 / 账号 / 业务出口 / 修改密码）。
+供应商占比、账号消费、业务化明细表、一键采集、一键推送、可视化系统设置（配置 / 账号 /
+财务目标 / 业务出口 / 修改密码）与「插件市场」（已安装 / 社区市场 / 上传私有插件）。
 
 看板的口径是自洽的：先取 `/api/summary`（「想要」语义，可能回退），拿到实际使用的
 `granularity_rows` 和 `record_type`，再用它们去硬过滤 `/api/records`——
@@ -723,6 +764,12 @@ python -m costhub serve --host 127.0.0.1 --port 8000
 | PUT / DELETE | `/api/targets/{target_id}` | 新增/更新/删除财务目标（`scope` + `options`，掩码回传保持原值） |
 | POST | `/api/targets/{target_id}/push` | 触发目标推送（支持 `start` / `end` / `dry_run` / `force`） |
 | GET | `/api/deliveries` | 投递幂等账本日志（`target_id` / `status` / `limit`） |
+| GET | `/api/plugins` | 已安装插件列表（含状态、版本、信任等级与 `used_by` 引用计数） |
+| GET | `/api/plugins/marketplace` | 社区插件市场目录（`kind` / `q` / `refresh=1`） |
+| POST | `/api/plugins/install` | 从市场安装 / 升级插件（校验 SHA256） |
+| POST | `/api/plugins/upload` | 上传私有插件 ZIP（受 `allow_unverified_zip` 与大小限制） |
+| POST | `/api/plugins/{plugin_id}/enable` / `disable` / `check` | 启停与在线自检 |
+| DELETE | `/api/plugins/{plugin_id}` | 卸载插件（`?force=1` 强制，引用检查） |
 
 `/api/records` 的 `total` 与 `items` 用**同一组过滤条件**计算（`hub.count_records()`），
 不会出现「total 和 items 对不上」。
