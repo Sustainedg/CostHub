@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib import metadata as importlib_metadata
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from .config import Config
@@ -831,6 +831,43 @@ def _dir_sha256(plugin_dir: str) -> str:
     return digest.hexdigest()
 
 
+def _invalidate_plugin_bytecode(plugin_dir: str) -> None:
+    """删除插件目录下源码对应的字节码缓存。
+
+    macOS 系统 Python 会把 ``__pycache__`` 重定向到
+    ``~/Library/Caches/com.apple.python``，插件升级后若新旧源码大小与 mtime
+    相同（ZIP 解压时间精度到秒），可能命中旧 ``.pyc`` 而加载旧代码。
+    加载前按源码路径清理缓存，保证升级后总是编译当前文件。
+    """
+    try:
+        # 加载入口类时使用 os.path.realpath 解析路径，缓存路径也以 realpath 为准；
+        # 在 macOS 上 /var 与 /private/var 是符号链接，二者 cache_from_source
+        # 可能指向不同的缓存文件，因此同时清理两种路径形态。
+        roots = {Path(os.path.abspath(plugin_dir)), Path(os.path.realpath(plugin_dir))}
+        if not any(root.is_dir() for root in roots):
+            return
+        seen: Set[str] = set()
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for path in root.rglob("*.py"):
+                key = str(path)
+                if key in seen:
+                    continue
+                seen.add(key)
+                try:
+                    cache = importlib.util.cache_from_source(key)
+                except (NotImplementedError, ValueError):
+                    continue
+                if os.path.exists(cache):
+                    try:
+                        os.remove(cache)
+                    except OSError:  # pragma: no cover - 清理失败不影响源码加载
+                        pass
+    except OSError:  # pragma: no cover - 目录扫描异常时保持原行为
+        return
+
+
 def _load_entrypoint_class(plugin_dir: str, entrypoint: str, plugin_id: str) -> type:
     """从插件目录加载 ``模块:属性`` 形式的入口类。
 
@@ -850,6 +887,7 @@ def _load_entrypoint_class(plugin_dir: str, entrypoint: str, plugin_id: str) -> 
     if not attr.isidentifier():
         raise ValueError(f"entrypoint 属性名非法: {entrypoint!r}")
 
+    _invalidate_plugin_bytecode(plugin_dir)
     root = os.path.realpath(plugin_dir)
     rel = os.path.join(*segments)
     module_file = os.path.join(root, rel + ".py")

@@ -716,6 +716,62 @@ class TestMarketplaceEngine(_TempCase):
         ]
         self.assertEqual(leftovers, [])
 
+    def test_package_plugin_upgrade_ignores_stale_pycache_prefix(self):
+        """模拟 macOS / PYTHONPYCACHEPREFIX：同大小同 mtime 的升级不得命中旧 pyc。"""
+        from costhub import plugins as plugins_mod
+
+        cfg = Config.load(self.write_config())
+        cache_dir = self.path("redirected-pycache")
+        os.makedirs(cache_dir, exist_ok=True)
+        fixed_mtime = 1700000000
+        real_extract = plugins_mod._safe_extract_zip
+
+        def _extract_same_mtime(zf, extract_dir):
+            real_extract(zf, extract_dir)
+            for py_path in Path(extract_dir).rglob("*.py"):
+                os.utime(py_path, (fixed_mtime, fixed_mtime))
+
+        def _make_pkg(root: str, value: str) -> str:
+            src = os.path.join(root, "src")
+            os.makedirs(src, exist_ok=True)
+            _write_plugin_files(
+                src,
+                "pkg_stale_pyc",
+                "connector",
+                (
+                    "from costhub.plugin_sdk import BaseConnector\n"
+                    "from .helper import VALUE\n"
+                    "class PkgConnector(BaseConnector):\n"
+                    "    name = 'pkg_stale_pyc'\n"
+                    "    requires_credentials = False\n"
+                    "    helper_value = VALUE\n"
+                    "    def collect(self, *a, **k):\n"
+                    "        return []\n"
+                ),
+                entrypoint="plugin:PkgConnector",
+                version=value,
+            )
+            with open(os.path.join(src, "__init__.py"), "w", encoding="utf-8") as fh:
+                fh.write("")
+            with open(os.path.join(src, "helper.py"), "w", encoding="utf-8") as fh:
+                fh.write(f"VALUE = {value!r}\n")
+            zip_path = os.path.join(root, f"pkg-{value}.zip")
+            _zip_dir(src, zip_path)
+            return zip_path
+
+        with mock.patch.object(sys, "pycache_prefix", cache_dir), mock.patch.object(
+            plugins_mod,
+            "_safe_extract_zip",
+            side_effect=_extract_same_mtime,
+        ):
+            first = install_from_zip(cfg, _make_pkg(self.path("v1"), "v1"))
+            self.assertEqual(first.version, "v1")
+            self.assertEqual(CONNECTORS.get("pkg_stale_pyc").helper_value, "v1")
+            second = install_from_zip(cfg, _make_pkg(self.path("v2"), "v2"))
+            self.assertEqual(second.version, "v2")
+            self.assertEqual(CONNECTORS.get("pkg_stale_pyc").helper_value, "v2")
+        self.assertTrue(any(Path(cache_dir).rglob("*.pyc")))
+
     def test_concurrent_installs_are_serialized_without_registry_loss(self):
         cfg = Config.load(self.write_config())
         source_zip = self.path("source.zip")
