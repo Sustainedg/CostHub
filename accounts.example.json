@@ -35,6 +35,20 @@
       "description": "SaaS 手工账单目录（CSV / Excel 账单文件）",
       "connector": "saas",
       "statements_dir": "statements"
+    },
+    "volc": {
+      "description": "火山引擎账单（只读账单权限）",
+      "connector": "volcengine",
+      "access_key_id_env": "VOLCENGINE_ACCESS_KEY_ID",
+      "access_key_secret_env": "VOLCENGINE_ACCESS_KEY_SECRET",
+      "region": "cn-beijing"
+    },
+    "tc": {
+      "description": "腾讯云账单（只读账单权限）",
+      "connector": "tencent_cloud",
+      "access_key_id_env": "TENCENTCLOUD_SECRET_ID",
+      "access_key_secret_env": "TENCENTCLOUD_SECRET_KEY",
+      "region": "ap-guangzhou"
     }
   }
 }

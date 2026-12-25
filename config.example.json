@@ -12,6 +12,18 @@
       "region": "cn-beijing",
       "dimensions": ["API_KEY_DETAIL"],
       "max_drill_calls": 60
+    },
+    "volcengine": {
+      "region": "cn-beijing",
+      "endpoint": "https://billing.volcengineapi.com/",
+      "page_size": 300
+    },
+    "tencent_cloud": {
+      "region": "ap-guangzhou",
+      "endpoint": "https://billing.tencentcloudapi.com/",
+      "amount_field": "Cost",
+      "currency": "CNY",
+      "page_size": 300
     }
   },
 

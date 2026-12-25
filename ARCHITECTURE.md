@@ -6,12 +6,14 @@
 ```
         ┌────────────────────────────────────────────────────────────┐
         │ 外部世界                                                   │
-        │  百炼 OpenAPI · DeepSeek · OpenAI · AWS · Stripe · SaaS账单  │
+        │  百炼 OpenAPI · DeepSeek · OpenAI · AWS · Stripe ·           │
+        │  火山引擎 · 腾讯云 · SaaS账单                                │
         └───────────────┬────────────────────────────────────────────┘
                         │  HTTP / 本地文件
         ┌───────────────▼────────────────────────────────────────────┐
  L1     │  costhub/connectors/                                      │
         │  aliyun_bailian · deepseek · openai · aws · stripe · saas  │
+        │  volcengine · tencent_cloud                               │
         │  职责：把厂商响应翻译成 RawRecord，原样保留 raw 字段         │
         └───────────────┬────────────────────────────────────────────┘
                         │  RawRecord（厂商原样）
@@ -387,6 +389,18 @@ class BaseConnector:
 分节与顶层连接器键只对 `aliyun_bailian` 保留兼容。凭证由
 `BaseConnector.resolve_credentials` 按 `connector` 委托给对应插件解析，
 `accounts.py` 不再按凭证字段猜平台。
+
+官方云厂商连接器 `volcengine`（火山引擎 `ListBillDetail`）与 `tencent_cloud`
+（腾讯云 `DescribeBillDetail`）只用标准库实现 Volc-SigV4 / TC3-HMAC-SHA256 签名
+（纯函数 `build_volc_signed_headers()` / `build_tc3_headers()` 便于单测），通过
+`core/timewindow.py` 的 `split_month_windows()` 把查询窗口拆成自然月请求，并在
+连接器类上声明完整 `config_schema`（地域、接口地址、分页大小等）与能力元数据；
+两者均为 `txn_scope="account"`、`full_snapshot=True`、`emits_total=False`，不产出
+合计行，原始响应完整保留在 `raw`，坏行跳过并写可定位 warning。两者都把原始
+`BillID` / `TransactionId` 保留在 `raw`，同时在 `transaction_id` 中加入粒度、日期、
+币种与组件 / 维度摘要，避免同一账单在 DAY / MONTH 或多条明细拆行时撞键；腾讯云
+凭证解析兼容 `secret_id` / `secret_key` 及对应 `*_env` 别名，配置首选
+`access_key_id_env` / `access_key_secret_env`。
 
 凭证通过 `self.resolve_secret("api_key", "token")` 取，优先级：
 明文字段 → 环境变量（`{name}_env` 指定的名字，或同名大写变量）→ 报错。

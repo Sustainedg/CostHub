@@ -75,4 +75,36 @@ def split_date_span(
     return chunks
 
 
-__all__ = ["split_date_span", "DEFAULT_MAX_DAYS", "DEFAULT_MAX_MONTHS"]
+def split_month_windows(start: str, end: str) -> List[Tuple[str, str, str]]:
+    """把 ``[start, end]`` 按自然月切成 ``(YYYY-MM, 段起点, 段终点)`` 列表。
+
+    每段都是单月区间，段起点 / 段终点是实际请求闭区间：首尾月份会按
+    ``[start, end]`` 裁剪到日期边界（如 ``2026-10-15 ~ 2026-12-05`` 拆出
+    10 月 15~31 日、11 月 1~30 日、12 月 1~5 日三段）。用于只支持单月查询
+    的云账单接口（火山引擎 ``BillPeriod`` / 腾讯云 ``Month``）。
+
+    ``end`` 早于 ``start`` 或日期格式非法抛 :class:`ValueError`。
+    """
+    s, e = _parse_date(start), _parse_date(end)
+    if e < s:
+        raise ValueError(f"end({end}) 早于 start({start})")
+    windows: List[Tuple[str, str, str]] = []
+    cur = date(s.year, s.month, 1)
+    while cur <= e:
+        last = date(cur.year, cur.month, calendar.monthrange(cur.year, cur.month)[1])
+        window_start = max(s, cur)
+        window_end = min(e, last)
+        windows.append((cur.strftime("%Y-%m"), _fmt(window_start), _fmt(window_end)))
+        if cur.month == 12:
+            cur = date(cur.year + 1, 1, 1)
+        else:
+            cur = date(cur.year, cur.month + 1, 1)
+    return windows
+
+
+__all__ = [
+    "split_date_span",
+    "split_month_windows",
+    "DEFAULT_MAX_DAYS",
+    "DEFAULT_MAX_MONTHS",
+]

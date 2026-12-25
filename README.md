@@ -11,8 +11,9 @@ DeepSeek          ─┤   RawRecord ──► Expense ┼─ 核对 reconcile  
 OpenAI            ─┤   (厂商原样)  (统一口径)┤─ 异常检测 anomaly     ├─ Excel           excel
 AWS               ─┤                        ├─ 费用分类 classify    ├─ API             api
 Stripe            ─┤                        ├─ 落库 / 幂等 upsert   └─ 数据分析        analytics
-SaaS              ─┘                        └─ 账单归档 archive      + 自定义出口     custom_webhook /
-                                                                    custom_tabular
+火山引擎          ─┤                        ├─ 账单归档 archive      + 自定义出口     custom_webhook /
+腾讯云            ─┤                                                custom_tabular
+SaaS              ─┘
 ```
 
 - **一个库**收所有供应商的花费，按基准币（默认 CNY）统一汇总。
@@ -90,7 +91,7 @@ python -m costhub serve --port 8000      # http://127.0.0.1:8000/
 ```
 --start / --end        日期区间 YYYY-MM-DD
 --source               数据来源（连接器名，如 openai）
---vendor               统一供应商（aliyun_bailian / deepseek / openai / aws / stripe / saas）
+--vendor               统一供应商（aliyun_bailian / deepseek / openai / aws / stripe / volcengine / tencent_cloud / saas）
 --account              账号名
 --fee-type             费用类型（usage / postpaid / subscription ...）
 --category             费用分类（ai_inference / saas_subscription ...）
@@ -159,6 +160,15 @@ COSTHUB_GRANULARITY  COSTHUB_BASE_CURRENCY
       "region": "cn-beijing",
       "dimensions": ["API_KEY_DETAIL"],
       "max_drill_calls": 60
+    },
+    "volcengine": {
+      "region": "cn-beijing",
+      "page_size": 300
+    },
+    "tencent_cloud": {
+      "region": "ap-guangzhou",
+      "amount_field": "Cost",
+      "currency": "CNY"
     }
   },
   // 旧版兼容：顶层 / connector 分节里的百炼默认值只对 aliyun_bailian 生效
@@ -231,6 +241,12 @@ COSTHUB_GRANULARITY  COSTHUB_BASE_CURRENCY
     "aws": { "description": "AWS IAM 用户",      "connector": "aws",    "access_key_id_env": "AWS_ACCESS_KEY_ID",
              "access_key_secret_env": "AWS_SECRET_ACCESS_KEY", "region": "us-east-1" },
     "st":  { "description": "Stripe 账号",       "connector": "stripe", "api_key_env": "STRIPE_API_KEY" },
+    "volc":{ "description": "火山引擎账单",       "connector": "volcengine",
+             "access_key_id_env": "VOLCENGINE_ACCESS_KEY_ID",
+             "access_key_secret_env": "VOLCENGINE_ACCESS_KEY_SECRET", "region": "cn-beijing" },
+    "tc":  { "description": "腾讯云账单",         "connector": "tencent_cloud",
+             "access_key_id_env": "TENCENTCLOUD_SECRET_ID",
+             "access_key_secret_env": "TENCENTCLOUD_SECRET_KEY", "region": "ap-guangzhou" },
     "saas":{ "description": "SaaS 手工账单目录",  "connector": "saas",   "statements_dir": "statements" }
   }
 }
@@ -267,7 +283,29 @@ python -m costhub connectors
 | `openai` | `openai` | `/v1/organization/costs`、`/v1/organization/usage/*` | API Key（+ `organization_id`） |
 | `aws` | `aws` | Cost Explorer（内置 SigV4 签名） | AWS IAM AK/SK（可选 session token） |
 | `stripe` | `stripe` | 发票 API（自动处理最小货币单位） | API Key |
+| `volcengine` | `volcengine` | 火山引擎 `ListBillDetail`（内置 Volc-SigV4 签名） | AK/SK（`access_key_id_env` + `access_key_secret_env` 或明文） |
+| `tencent_cloud` | `tencent_cloud` | 腾讯云 `DescribeBillDetail`（内置 TC3-HMAC-SHA256 签名） | SecretId/SecretKey（`access_key_id_env` + `access_key_secret_env`，兼容 `secret_id_env` / `secret_key_env`） |
 | `saas` | `saas` | 本地 CSV/JSON 账单目录，或固定订阅额 | 无（读本地文件） |
+
+### 火山引擎 / 腾讯云连接器（Phase 6）
+
+两个官方云厂商连接器只依赖标准库完成签名与 HTTP，能力声明一致：
+
+| 项目 | 火山引擎 `volcengine` | 腾讯云 `tencent_cloud` |
+|---|---|---|
+| 接口 | `POST https://billing.volcengineapi.com/`，`Action=ListBillDetail`，`Version=2022-01-01` | `POST https://billing.tencentcloudapi.com/`，`Action=DescribeBillDetail`，`Version=2018-07-09` |
+| 签名纯函数 | `build_volc_signed_headers()`（Volc-SigV4 / HMAC-SHA256） | `build_tc3_headers()`（TC3-HMAC-SHA256） |
+| 查询窗口 | 按自然月自动拆分（`BillPeriod=YYYY-MM`，`DAY`→`GroupPeriod=1`，`MONTH`→`GroupPeriod=0`） | 按自然月自动拆分（`MONTH` 传 `Month=YYYY-MM`，`DAY` 传单月 `BeginTime`/`EndTime`） |
+| 翻页 | `Limit=300` + `Offset` 递增，触顶写 warning | `Limit=300` + `Offset` 递增，透传 `Context` 游标，触顶写 warning |
+| 金额 | 优先 `PayableAmount`，回退 `AfterDiscountAmount`；`Currency` 默认 `CNY` | 按 `amount_field` 取 `Cost`（默认）或 `CashPayAmount`；`currency` 默认 `CNY` |
+| 费用类型 | `BillingMode`：`PrePaid`→`prepaid`、`PostPaid`→`postpaid` | `PayMode`：`prePay`→`prepaid`、`postPay`→`postpaid` |
+| 规范属性 | `PRODUCT`→`service`、`PROJECT`→`project`、`REGION`→`region`、`INSTANCE_ID`→`instance` | `BUSINESS_CODE`→`service`、`PRODUCT_CODE`→`sku`、`PROJECT`→`project`、`REGION`→`region`、`INSTANCE_ID`→`instance` |
+| 身份与快照 | `txn_scope="account"`、`full_snapshot=True`、不产出合计行；`transaction_id` 以 `BillID` 为前缀并附带粒度 / 日期 / 币种 / 计费项与维度摘要，原始 `BillID` 保留在 `raw` | 同左；`TransactionId` 同样附带粒度 / 日期 / 币种、组件内容（含 0/1 条 `ComponentSet`）与维度摘要，原始 `TransactionId` 保留在 `raw` |
+
+配置 Schema 由连接器类声明（`region` / `endpoint` / `page_size` / `timeout`，腾讯云另有
+`amount_field` 与 `currency`），设置页自动渲染；凭证通过账号显式配置，不静默回落默认环境变量。
+腾讯云连接器兼容 `secret_id_env` / `secret_key_env`（以及明文 `secret_id` / `secret_key`），
+但 Web 设置页推荐统一使用 `access_key_id_env` / `access_key_secret_env`。
 
 ### 阿里云百炼的可用维度
 
@@ -430,7 +468,7 @@ SQLite（WAL 模式），`expenses` 表上有 `UNIQUE(dedup_key)`，写入用
 （`active` / `superseded`）、`first_run_id` / `last_run_id`。查询默认只取
 `ledger_status='active'`；审计排查可显式 `include_superseded=True`。
 
-**全量快照替换**：连接器声明 `full_snapshot=True`（百炼 / AWS 等按窗口返回全量快照的
+**全量快照替换**：连接器声明 `full_snapshot=True`（百炼 / AWS / 火山引擎 / 腾讯云等按窗口返回全量快照的
 平台）时，同一 `source_id + 粒度 + [start,end]` 窗口内、本次运行没再出现的旧活跃行会被
 标成 `superseded`（软删，不物理删除）。厂商重算或 TopN 变化后旧行自动退场，
 不再需要任何平台专用清理逻辑。

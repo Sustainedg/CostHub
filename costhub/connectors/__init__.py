@@ -10,6 +10,8 @@
     aws            AWS Cost Explorer
     stripe         Stripe 用量与账单
     saas           SaaS 订阅（手工账单 / CSV）
+    volcengine     火山引擎账单（ListBillDetail）
+    tencent_cloud  腾讯云账单（DescribeBillDetail）
 """
 
 from .base import (  # noqa: F401
@@ -30,6 +32,8 @@ from . import openai  # noqa: F401,E402
 from . import aws  # noqa: F401,E402
 from . import stripe  # noqa: F401,E402
 from . import saas  # noqa: F401,E402
+from . import volcengine  # noqa: F401,E402
+from . import tencent_cloud  # noqa: F401,E402
 
 
 __all__ = [
@@ -47,4 +51,6 @@ __all__ = [
     "aws",
     "stripe",
     "saas",
+    "volcengine",
+    "tencent_cloud",
 ]
