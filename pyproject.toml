@@ -28,7 +28,7 @@ classifiers = [
 
 # 允许按需安装的可选依赖分组：web / excel / aliyun。
 [project.optional-dependencies]
-web = ["fastapi", "uvicorn"]
+web = ["fastapi", "uvicorn", "python-multipart"]
 excel = ["openpyxl"]
 aliyun = [
     "alibabacloud_modelstudio20260210>=2.2.5",

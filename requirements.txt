@@ -5,5 +5,6 @@ alibabacloud_credentials>=1.0.13
 # 看板 / API
 fastapi
 uvicorn
+python-multipart  # 插件 ZIP 上传接口（UploadFile）必需
 # 测试
 pytest
