@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方案 J · AI 洞察助手 — CostHub</title>
+<style>
+  :root { --bg: #f6f7fc; --card: #fff; --line: #e7e9f4; --line-2: #f0f1f8; --text: #171d2e; --soft: #5f6880; --faint: #9098ae; --indigo: #5b5bf0; --violet: #8b5cf6; --grad: linear-gradient(135deg, #5b5bf0, #8b5cf6 55%, #a78bfa); --grad-soft: linear-gradient(135deg, #eef0ff, #f3ecff); --ok: #12a06a; --warn: #c27803; --bad: #dc2626; --radius: 16px; --shadow: 0 1px 2px rgba(30,30,80,.04), 0 8px 24px rgba(40,40,100,.06); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: radial-gradient(900px 500px at 100% -10%, #eae7ff 0%, transparent 55%), radial-gradient(700px 400px at -10% 10%, #e8f1ff 0%, transparent 55%), var(--bg); color: var(--text); font: 13px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; min-height: 100vh; }
+  button, input, select { font: inherit; color: inherit; }
+  .topbar { height: 54px; background: rgba(255,255,255,.82); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 30; }
+  .topbar-in { max-width: 1440px; margin: 0 auto; padding: 0 22px; height: 100%; display: flex; align-items: center; gap: 14px; }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 15.5px; white-space: nowrap; }
+  .brand .mark { width: 29px; height: 29px; border-radius: 9px; background: var(--grad); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; box-shadow: 0 4px 12px rgba(91,91,240,.35); }
+  .brand .ai { background: var(--grad-soft); color: var(--indigo); font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; letter-spacing: .5px; }
+  .mode-seg { display: inline-flex; background: #eef0f8; border-radius: 10px; padding: 3px; margin-left: 6px; }
+  .mode-seg button { border: 0; background: transparent; padding: 5px 12px; font-size: 12px; border-radius: 7px; cursor: pointer; color: var(--soft); }
+  .mode-seg button.active { background: #fff; color: var(--indigo); font-weight: 600; box-shadow: 0 1px 4px rgba(40,40,100,.12); }
+  .spacer { flex: 1; }
+  .top-pill { font-size: 11.5px; color: var(--soft); background: #fff; border: 1px solid var(--line); padding: 4px 10px; border-radius: 999px; white-space: nowrap; }
+  .btn { border: 1px solid var(--line); background: #fff; border-radius: 9px; padding: 6px 11px; font-size: 12px; cursor: pointer; color: var(--text); }
+  .btn:hover { border-color: #c6cbe6; background: #fbfbff; }
+  .btn.primary { background: var(--indigo); border-color: var(--indigo); color: #fff; font-weight: 600; }
+  .avatar { width: 28px; height: 28px; border-radius: 50%; background: var(--grad-soft); color: var(--indigo); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; }
+  .layout { max-width: 1440px; margin: 0 auto; padding: 16px 22px 36px; display: grid; grid-template-columns: 388px minmax(0, 1fr); gap: 16px; align-items: start; }
+  .layout.single { grid-template-columns: minmax(0, 1fr); }
+  .layout.single .chat-panel { display: none; }
+  /* ===== 助手面板 ===== */
+  .chat-panel { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); display: flex; flex-direction: column; height: calc(100vh - 86px); min-height: 560px; position: sticky; top: 70px; overflow: hidden; }
+  .chat-head { padding: 13px 15px 11px; border-bottom: 1px solid var(--line-2); display: flex; align-items: center; gap: 8px; background: linear-gradient(180deg, #fbfbff, #fff); }
+  .chat-head .spark { width: 26px; height: 26px; border-radius: 8px; background: var(--grad); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; }
+  .chat-head h2 { margin: 0; font-size: 13.5px; }
+  .chat-head .sub { font-size: 10.5px; color: var(--faint); margin-left: auto; text-align: right; line-height: 1.4; }
+  .chat-scroll { flex: 1; overflow-y: auto; padding: 12px 13px 6px; display: flex; flex-direction: column; gap: 10px; }
+  .chat-scroll::-webkit-scrollbar { width: 5px; } .chat-scroll::-webkit-scrollbar-thumb { background: #dcdfec; border-radius: 9px; }
+  .insight-box { background: var(--grad-soft); border: 1px solid #dfdcff; border-radius: 13px; padding: 11px 12px; }
+  .insight-box .ib-title { font-size: 12px; font-weight: 700; color: #3f3fb5; display: flex; align-items: center; gap: 6px; margin-bottom: 7px; }
+  .insight-item { display: flex; gap: 7px; align-items: flex-start; padding: 5px 0; font-size: 12px; color: #4b4f6e; line-height: 1.55; cursor: pointer; border-radius: 6px; }
+  .insight-item:hover { color: var(--indigo); }
+  .insight-item::before { content: '✦'; color: var(--violet); font-size: 10px; margin-top: 3px; flex-shrink: 0; }
+  .msg { display: flex; flex-direction: column; gap: 4px; max-width: 100%; }
+  .msg.user { align-items: flex-end; }
+  .msg .bubble { padding: 8px 11px; border-radius: 12px; font-size: 12.5px; line-height: 1.6; }
+  .msg.user .bubble { background: var(--grad); color: #fff; border-bottom-right-radius: 4px; max-width: 86%; }
+  .msg.bot .bubble { background: #f7f8fd; border: 1px solid var(--line-2); border-bottom-left-radius: 4px; color: var(--text); max-width: 96%; }
+  .msg.bot .bubble b { color: var(--indigo); }
+  .msg.bot .data-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+  .dchip { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; font-size: 11px; color: var(--soft); }
+  .dchip b { color: var(--text); font-variant-numeric: tabular-nums; margin-left: 3px; }
+  .msg .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+  .abtn { border: 1px solid #d7d9f6; background: #fff; color: var(--indigo); border-radius: 8px; padding: 4px 9px; font-size: 11px; cursor: pointer; font-weight: 600; }
+  .abtn:hover { background: #f3f3ff; }
+  .msg .mini-table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 11px; }
+  .msg .mini-table th { text-align: left; color: var(--faint); font-weight: 500; padding: 3px 4px; border-bottom: 1px solid var(--line); }
+  .msg .mini-table td { padding: 4px; border-bottom: 1px solid var(--line-2); white-space: nowrap; }
+  .msg .mini-table td.num { text-align: right; font-family: Consolas, monospace; }
+  .typing .dot { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: var(--violet); margin-right: 3px; animation: bl 1.1s infinite; }
+  .typing .dot:nth-child(2) { animation-delay: .18s; } .typing .dot:nth-child(3) { animation-delay: .36s; }
+  @keyframes bl { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
+  .quick-row { padding: 8px 13px 0; display: flex; gap: 6px; flex-wrap: wrap; }
+  .qchip { border: 1px solid #d9dcf3; background: #fbfbff; color: #4e54a8; border-radius: 999px; padding: 4px 10px; font-size: 11px; cursor: pointer; }
+  .qchip:hover { background: var(--grad-soft); border-color: #bdbff5; }
+  .chat-input { padding: 10px 12px 12px; display: flex; gap: 8px; align-items: center; }
+  .chat-input input { flex: 1; border: 1px solid var(--line); background: #fbfbfe; border-radius: 10px; padding: 9px 12px; font-size: 12.5px; outline: none; }
+  .chat-input input:focus { border-color: #a9abf2; background: #fff; box-shadow: 0 0 0 3px rgba(91,91,240,.08); }
+  .chat-input .send { width: 36px; height: 36px; border-radius: 10px; border: 0; background: var(--grad); color: #fff; cursor: pointer; font-size: 15px; flex-shrink: 0; }
+  .chat-input .send:disabled { opacity: .5; cursor: default; }
+  /* ===== 右侧看板 ===== */
+  .dash { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .filter-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; color: var(--soft); }
+  .fchip2 { background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; }
+  .fchip2.active { background: var(--grad-soft); border-color: #cfd0f7; color: var(--indigo); font-weight: 600; }
+  .fchip2 button { border: 0; background: none; padding: 0; margin-left: 4px; cursor: pointer; color: inherit; }
+  .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .kcard { background: var(--card); border: 1px solid var(--line); border-radius: 13px; padding: 12px 14px; box-shadow: var(--shadow); }
+  .kcard .kl { font-size: 11px; color: var(--faint); display: flex; justify-content: space-between; align-items: center; }
+  .kcard .kv { font-size: 22px; font-weight: 700; margin-top: 5px; font-variant-numeric: tabular-nums; letter-spacing: -.4px; }
+  .kcard .kf { font-size: 10.5px; color: var(--faint); margin-top: 2px; }
+  .kcard .kf .up { color: var(--ok); font-weight: 600; }
+  .pill { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10px; font-weight: 600; white-space: nowrap; }
+  .pill.day { background: #eef0ff; color: var(--indigo); } .pill.warn { background: #fdf3e2; color: var(--warn); } .pill.ok { background: #e6f7ef; color: var(--ok); } .pill.bad { background: #fdecec; color: var(--bad); }
+  .grid-2 { display: grid; grid-template-columns: 1.55fr 1fr; gap: 14px; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+  .phead { display: flex; align-items: center; gap: 8px; padding: 12px 15px 0; }
+  .phead h3 { margin: 0; font-size: 12.5px; font-weight: 600; }
+  .phead .hint { font-size: 10.5px; color: var(--faint); margin-left: auto; }
+  .pbody { padding: 8px 15px 14px; }
+  .mini-records { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  .mini-records th { text-align: left; color: var(--faint); font-weight: 500; font-size: 10.5px; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .mini-records td { padding: 8px; border-bottom: 1px solid var(--line-2); white-space: nowrap; }
+  .mini-records td.num { text-align: right; font-family: Consolas, monospace; font-variant-numeric: tabular-nums; }
+  .mini-records tbody tr { cursor: pointer; }
+  .mini-records tbody tr:hover td { background: #fafaff; }
+  .anomaly-strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .astrip { background: #fff; border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 10px; padding: 9px 11px; font-size: 11.5px; color: var(--soft); line-height: 1.5; }
+  .astrip b { color: var(--text); display: block; font-size: 11.5px; margin-bottom: 2px; }
+  .empty-mini { text-align: center; padding: 24px; color: var(--faint); font-size: 12px; }
+  .toast-j { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); background: rgba(15,23,42,.92); color: #fff; padding: 9px 18px; border-radius: 999px; font-size: 12.5px; z-index: 99; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast-j.show { opacity: 1; }
+  @media (max-width: 1180px) { .layout { grid-template-columns: 340px minmax(0, 1fr); } .grid-2 { grid-template-columns: 1fr; } .anomaly-strip { grid-template-columns: 1fr; } }
+  @media (max-width: 960px) { .layout { grid-template-columns: 1fr; } .chat-panel { position: static; height: 520px; } .kpi-row { grid-template-columns: repeat(2, 1fr); } }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-in">
+    <div class="brand"><span class="mark">◈</span>CostHub <span class="ai">AI 洞察</span></div>
+    <div class="mode-seg" id="mode-seg">
+      <button class="active" data-mode="analysis">分析视图</button>
+      <button data-mode="board">看板视图</button>
+    </div>
+    <span class="top-pill" id="top-filter">DAY · 2026-12 · 全部账号 · 全部供应商</span>
+    <div class="spacer"></div>
+    <button class="btn" id="btn-export-report">导出报告</button>
+    <button class="btn primary" id="btn-collect">⚡ 采集</button>
+    <span class="avatar" onclick="CH.toast('管理员 admin（演示）')">AD</span>
+  </div>
+</header>
+
+<div class="layout" id="layout">
+  <!-- ============ 左：洞察助手 ============ -->
+  <aside class="chat-panel">
+    <div class="chat-head">
+      <span class="spark">✦</span>
+      <div><h2>洞察助手</h2><div style="font-size:10.5px;color:var(--faint)">基于当前筛选数据的智能问答</div></div>
+      <span class="sub">规则版演示<br>不依赖后端 LLM</span>
+    </div>
+    <div class="chat-scroll" id="chat-scroll">
+      <div class="insight-box" id="insight-box">
+        <div class="ib-title">✦ 今日洞察</div>
+        <div class="insight-item" data-q="本月花了多少？">本月总消费 <b>¥12,345.67</b>，较上周期 +12.3%</div>
+        <div class="insight-item" data-q="哪个供应商涨得最多？">OpenAI 支出最大（¥7,100，占 57.5%），环比涨幅最高</div>
+        <div class="insight-item" data-q="有哪些对账异常？">1 条对账 mismatch 待处理，另有 5 条异常记录</div>
+        <div class="insight-item" data-q="导出 CSV">需要导出当前筛选明细？点这里生成 CSV</div>
+      </div>
+      <div id="messages"></div>
+    </div>
+    <div class="quick-row" id="quick-row">
+      <button class="qchip" data-q="本月花了多少？">本月花了多少？</button>
+      <button class="qchip" data-q="OpenAI 花了多少？">OpenAI 花了多少？</button>
+      <button class="qchip" data-q="哪个供应商涨得最多？">谁涨得最多？</button>
+      <button class="qchip" data-q="有哪些对账异常？">对账异常</button>
+      <button class="qchip" data-q="按月看">按月看</button>
+      <button class="qchip" data-q="导出 CSV">导出 CSV</button>
+    </div>
+    <div class="chat-input">
+      <input id="chat-input" placeholder="问问费用数据，例如：本月 AWS 花了多少？" autocomplete="off">
+      <button class="send" id="chat-send" aria-label="发送">➤</button>
+    </div>
+  </aside>
+
+  <!-- ============ 右：看板 ============ -->
+  <main class="dash">
+    <div class="filter-strip">
+      <span class="fchip2" id="dash-gran-chip">粒度：DAY</span>
+      <span class="fchip2" id="dash-date-chip">日期：2026-12</span>
+      <span class="fchip2" id="dash-vendor-chip" hidden>供应商：<span id="dash-vendor-name"></span><button id="dash-vendor-x">×</button></span>
+      <span style="margin-left:auto;color:var(--faint)">数据更新于 2026-12-10 10:20:33</span>
+    </div>
+
+    <div class="kpi-row">
+      <div class="kcard"><div class="kl">总消费（含税）<span class="pill day" id="k-gran">DAY · detail</span></div><div class="kv" id="k-total">¥12,345.67</div><div class="kf"><span class="up">▲ 12.3%</span> 较上周期</div></div>
+      <div class="kcard"><div class="kl">不含税金额</div><div class="kv" id="k-pretax">¥11,220.12</div><div class="kf">同汇率折算</div></div>
+      <div class="kcard"><div class="kl">税额</div><div class="kv">¥1,125.55</div><div class="kf">tax × exchange_rate</div></div>
+      <div class="kcard"><div class="kl">记录数</div><div class="kv" id="k-count">128</div><div class="kf">detail 118 · total 10</div></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <div class="phead"><h3>消费趋势</h3><span class="hint" id="trend-hint">按天 · 基准币 CNY</span></div>
+        <div class="pbody" id="chart-trend"></div>
+      </div>
+      <div class="panel">
+        <div class="phead"><h3>供应商占比</h3><span class="hint">点击下钻</span></div>
+        <div class="pbody">
+          <div id="chart-donut" style="max-width:190px;margin:0 auto"></div>
+          <div id="vendor-legend" style="margin-top:8px"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="anomaly-strip">
+      <div class="astrip"><b>对账不一致 · demo-a 12-01</b>合计 50 vs 明细 30（差 20.00）</div>
+      <div class="astrip"><b>尖峰异常 · OpenAI 12-03</b>单笔 ¥500 超过中位数 ¥10 的 5 倍</div>
+      <div class="astrip"><b>缺合计行 · 2 期</b>只有明细无法对账，建议核对账单源</div>
+    </div>
+
+    <div class="panel">
+      <div class="phead"><h3 id="table-title">最近明细</h3><span class="hint" id="table-hint">随对话与筛选项联动</span></div>
+      <div class="pbody" style="padding-bottom:8px">
+        <div class="table-wrap" style="overflow:auto">
+          <table class="mini-records">
+            <thead><tr><th>日期</th><th>供应商</th><th>账号</th><th>名称</th><th class="num">原币</th><th class="num">折算 CNY</th><th>口径</th></tr></thead>
+            <tbody id="dash-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+<div class="toast-j" id="j-toast"></div>
+
+<script src="assets/mock.js"></script>
+<script>
+(function () {
+  var D = CH.DATA;
+  var state = { mode: 'analysis', vendor: '', gran: 'DAY' };
+  function $(id) { return document.getElementById(id); }
+  function toast(msg) {
+    var el = $('j-toast'); el.textContent = msg; el.classList.add('show');
+    clearTimeout(toast._t); toast._t = setTimeout(function () { el.classList.remove('show'); }, 1900);
+  }
+  function esc(s) { return CH.esc(s); }
+
+  function renderDash() {
+    var vendorRow = state.vendor ? D.vendors.find(function (v) { return v.key === state.vendor; }) : null;
+    var total = vendorRow ? vendorRow.value : D.kpi.total;
+    $('k-total').textContent = CH.money(total);
+    $('k-total').style.color = vendorRow ? 'var(--indigo)' : '';
+    $('k-pretax').textContent = CH.money(vendorRow ? vendorRow.value * 0.91 : D.kpi.pretax);
+    $('k-count').textContent = vendorRow ? D.records.filter(function (r) { return r.vendor === vendorRow.key; }).length : D.kpi.count;
+    var chip = $('dash-vendor-chip');
+    chip.hidden = !state.vendor;
+    if (state.vendor) {
+      chip.classList.add('active');
+      $('dash-vendor-name').textContent = vendorRow ? vendorRow.name : state.vendor;
+    } else { chip.classList.remove('active'); }
+    $('dash-gran-chip').textContent = '粒度：' + state.gran;
+    $('top-filter').textContent = state.gran + ' · 2026-12' + (vendorRow ? ' · 供应商 ' + vendorRow.name : ' · 全部供应商');
+    var rows = D.records.filter(function (r) {
+      if (vendorRow && r.vendor !== vendorRow.key) return false;
+      if (state.gran && r.granularity !== state.gran && !vendorRow) return false;
+      return true;
+    });
+    if (!vendorRow) rows = rows.filter(function (r) { return r.recordType === 'detail'; });
+    $('table-title').textContent = vendorRow ? vendorRow.name + ' · 费用明细' : '最近明细';
+    $('table-hint').textContent = rows.length + ' 条 · ' + (vendorRow ? '已按供应商筛选' : 'DAY · detail');
+    $('dash-tbody').innerHTML = rows.length ? rows.slice(0, 8).map(function (r) {
+      return '<tr data-id="' + D.records.indexOf(r) + '"><td>' + r.date + '</td><td>' + esc(r.vendorName) + '</td><td>' + esc(r.account) + '</td><td>' + esc(r.name) + '</td><td class="num">' + CH.money(r.amount, r.currency) + '</td><td class="num">' + CH.money(r.base) + '</td><td><span class="pill ' + (r.recordType === 'total' ? 'warn' : 'day') + '">' + r.granularity + (r.recordType === 'total' ? ' · total' : '') + '</span></td></tr>';
+    }).join('') : '<tr><td colspan="7"><div class="empty-mini">该筛选下没有记录</div></td></tr>';
+  }
+  function renderCharts() {
+    CH.lineChart($('chart-trend'), [{ values: D.trend, color: '#5b5bf0' }], { labels: D.trendLabels, height: 170, areaOpacity: 0.16 });
+    CH.donut($('chart-donut'), D.vendors, { size: 186, width: 19, center: CH.money(D.kpi.total), sub: '总消费' });
+    $('vendor-legend').innerHTML = D.vendors.map(function (v, i) {
+      return '<div data-vendor="' + v.key + '" style="display:flex;align-items:center;gap:7px;padding:4px 2px;font-size:11.5px;cursor:pointer"><i style="width:7px;height:7px;border-radius:50%;background:' + CH.palette[i % CH.palette.length] + ';display:inline-block"></i><span style="flex:1;color:var(--soft)">' + esc(v.name) + '</span><b style="font-variant-numeric:tabular-nums">' + CH.money(v.value) + '</b><span style="width:42px;text-align:right;color:var(--faint)">' + (v.value / D.kpi.total * 100).toFixed(1) + '%</span></div>';
+    }).join('');
+  }
+
+  // ===== 对话 =====
+  function appendUser(text) {
+    var div = document.createElement('div');
+    div.className = 'msg user';
+    div.innerHTML = '<div class="bubble">' + esc(text) + '</div>';
+    $('messages').appendChild(div);
+    scrollChat();
+  }
+  function appendBot(html, extra) {
+    var div = document.createElement('div');
+    div.className = 'msg bot';
+    div.innerHTML = '<div class="bubble">' + html + (extra || '') + '</div>';
+    $('messages').appendChild(div);
+    scrollChat();
+    return div;
+  }
+  function scrollChat() { var s = $('chat-scroll'); s.scrollTop = s.scrollHeight; }
+
+  function findVendor(q) {
+    var map = [
+      ['openai', 'openai'], ['gpt', 'openai'], ['aws', 'aws'], ['亚马逊', 'aws'],
+      ['阿里云', 'aliyun_bailian'], ['百炼', 'aliyun_bailian'], ['bailian', 'aliyun_bailian'], ['qwen', 'aliyun_bailian'],
+      ['saas', 'saas'], ['figma', 'saas'], ['notion', 'saas'], ['deepseek', 'deepseek']
+    ];
+    var lower = q.toLowerCase();
+    for (var i = 0; i < map.length; i++) { if (lower.indexOf(map[i][0]) >= 0) return map[i][1]; }
+    return '';
+  }
+  function vendorName(key) { return (D.vendors.find(function (v) { return v.key === key; }) || {}).name || key; }
+  function applyFilter(vendor, gran) {
+    if (typeof vendor === 'string') state.vendor = vendor;
+    if (gran) state.gran = gran;
+    renderDash();
+    if (state.mode === 'board') { /* 看板视图本就展示右侧 */ }
+  }
+  function downloadCSV() {
+    var rows = D.records.filter(function (r) { return !state.vendor || r.vendor === state.vendor; });
+    var lines = ['日期,供应商,账号,名称,原币金额,币种,折算CNY,粒度,记录类型'];
+    rows.forEach(function (r) { lines.push([r.date, r.vendorName, r.account, r.name, r.amount, r.currency, r.base, r.granularity, r.recordType].join(',')); });
+    var blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'costhub-ai-export.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    return rows.length;
+  }
+
+  function answer(q) {
+    var lower = q.toLowerCase();
+    var vendor = findVendor(q);
+    var gran = null;
+    if (q.indexOf('按月') >= 0 || q.indexOf('月粒度') >= 0 || q.indexOf('MONTH') >= 0) gran = 'MONTH';
+    if (q.indexOf('按天') >= 0 || q.indexOf('日粒度') >= 0 || q.indexOf('DAY') >= 0) gran = 'DAY';
+
+    // 导出
+    if (q.indexOf('导出') >= 0 || lower.indexOf('csv') >= 0 || q.indexOf('下载') >= 0) {
+      if (gran) state.gran = gran;
+      if (vendor) state.vendor = vendor;
+      var n = downloadCSV();
+      renderDash();
+      return { html: '好的，已按当前筛选导出 <b>' + n + ' 条</b> CSV（文件 <code>costhub-ai-export.csv</code>）。<div class="actions"><button class="abtn" data-act="show-records">在明细中查看</button><button class="abtn" data-act="reset-filter">清除筛选</button></div>' };
+    }
+    // 异常 / 对账
+    if (q.indexOf('异常') >= 0 || q.indexOf('对账') >= 0 || lower.indexOf('anomaly') >= 0 || lower.indexOf('mismatch') >= 0) {
+      var mismatch = D.reconcile.filter(function (r) { return r.status === 'mismatch'; });
+      var missing = D.reconcile.filter(function (r) { return r.status === 'missing_total'; });
+      var html = '当前共有 <b>' + D.anomalies.length + ' 条异常</b>，对账有 <b>' + mismatch.length + ' 条 mismatch</b>、<b>' + missing.length + ' 条 missing_total</b>：' +
+        '<table class="mini-table"><thead><tr><th>类型</th><th>说明</th><th>周期</th></tr></thead><tbody>' +
+        D.anomalies.slice(0, 4).map(function (a) { return '<tr><td>' + esc(a.kind) + '</td><td>' + esc(a.message.slice(0, 26)) + '…</td><td>' + a.period.slice(5) + '</td></tr>'; }).join('') +
+        '</tbody></table><div class="actions"><button class="abtn" data-act="show-reconcile">查看对账与异常</button><button class="abtn" data-act="filter-account" data-account="demo-a">定位 demo-a 明细</button></div>';
+      return { html: html };
+    }
+    // 供应商涨幅/最多
+    if (q.indexOf('涨') >= 0 || q.indexOf('最多') >= 0 || q.indexOf('最高') >= 0 || q.indexOf('排名') >= 0 || q.indexOf('top') >= 0) {
+      return {
+        html: '按基准币消费排序，<b>OpenAI（¥7,100.00）</b> 排名第一，占总额 <b>57.5%</b>；环比涨幅也最高（+35.2%）。<br>第二名是阿里云百炼 ¥2,345.50，第三名 AWS ¥2,130.00。' +
+          '<div class="data-chips"><span class="dchip">OpenAI<b>¥7,100.00</b></span><span class="dchip">阿里云百炼<b>¥2,345.50</b></span><span class="dchip">AWS<b>¥2,130.00</b></span></div>' +
+          '<div class="actions"><button class="abtn" data-act="filter-vendor" data-vendor="openai">只看 OpenAI</button><button class="abtn" data-act="show-records">查看明细</button></div>'
+      };
+    }
+    // 明细 / 记录列表
+    if (q.indexOf('明细') >= 0 || q.indexOf('记录') >= 0 || q.indexOf('清单') >= 0 || q.indexOf('列表') >= 0) {
+      var rows = D.records.filter(function (r) { return (!vendor || r.vendor === vendor) && (!gran || r.granularity === gran); }).slice(0, 4);
+      return {
+        html: '共找到 <b>' + D.records.filter(function (r) { return !vendor || r.vendor === vendor; }).length + '</b> 条记录' + (vendor ? '（' + vendorName(vendor) + '）' : '') + '，展示前 ' + rows.length + ' 条：' +
+          '<table class="mini-table"><thead><tr><th>日期</th><th>名称</th><th>口径</th><th class="num">折算</th></tr></thead><tbody>' +
+          rows.map(function (r) { return '<tr><td>' + r.date.slice(5) + '</td><td>' + esc(r.name) + '</td><td>' + r.granularity + '</td><td class="num">' + CH.money(r.base) + '</td></tr>'; }).join('') +
+          '</tbody></table><div class="actions"><button class="abtn" data-act="filter-vendor" data-vendor="' + (vendor || '') + '">在明细中查看</button></div>'
+      };
+    }
+    // 花费 / 多少（默认）
+    if (vendor) {
+      var v = D.vendors.find(function (x) { return x.key === vendor; });
+      state.vendor = vendor;
+      if (gran) state.gran = gran;
+      renderDash();
+      return {
+        html: '<b>' + vendorName(vendor) + '</b> 本月（' + (gran || 'DAY') + ' · detail）消费 <b>' + CH.money(v ? v.value : 0) + '</b>，占总额 <b>' + ((v ? v.value : 0) / D.kpi.total * 100).toFixed(1) + '%</b>。' +
+          '<div class="data-chips"><span class="dchip">原币已折算 CNY</span><span class="dchip">仅统计 detail 明细</span></div>' +
+          '<div class="actions"><button class="abtn" data-act="filter-vendor" data-vendor="' + vendor + '">只看 ' + vendorName(vendor) + '</button><button class="abtn" data-act="show-records">查看明细</button></div>'
+      };
+    }
+    // 按月
+    if (gran === 'MONTH' || q.indexOf('按月') >= 0) {
+      state.gran = 'MONTH'; renderDash();
+      return {
+        html: '已切换为 <b>按月 MONTH</b> 粒度视角（演示数据中 MONTH 明细见下方看板）。请注意：<b>DAY 与 MONTH 是两套独立数据，不会相加</b>；当前仍展示 DAY 基准总额 ¥12,345.67 的主口径概览。' +
+          '<div class="actions"><button class="abtn" data-act="set-gran" data-gran="MONTH">按 MONTH 查看</button><button class="abtn" data-act="set-gran" data-gran="DAY">切回 DAY</button></div>'
+      };
+    }
+    // 总计（通用）
+    state.vendor = ''; if (gran) state.gran = gran; renderDash();
+    return {
+      html: '本月（2026-12）总消费 <b>¥12,345.67</b>（基准币 CNY，含税，仅 detail 明细），较上周期 <b>+12.3%</b>；共 <b>128</b> 条明细，覆盖 4 个账号 / 5 个供应商。' +
+        '<div class="data-chips"><span class="dchip">不含税<b>¥11,220.12</b></span><span class="dchip">税额<b>¥1,125.55</b></span><span class="dchip">异常<b>5 条</b></span></div>' +
+        '<div class="actions"><button class="abtn" data-act="show-records">查看明细</button><button class="abtn" data-q="有哪些对账异常？">看对账异常</button><button class="abtn" data-q="哪个供应商涨得最多？">谁涨得最多？</button></div>'
+    };
+  }
+  function send(q) {
+    q = (q || '').trim();
+    if (!q) return;
+    appendUser(q);
+    $('chat-input').value = '';
+    var typing = document.createElement('div');
+    typing.className = 'msg bot typing';
+    typing.innerHTML = '<div class="bubble"><span class="dot"></span><span class="dot"></span><span class="dot"></span> 正在分析数据…</div>';
+    $('messages').appendChild(typing);
+    scrollChat();
+    setTimeout(function () {
+      typing.remove();
+      var res = answer(q);
+      appendBot(res.html);
+    }, 520);
+  }
+  // 消息里的按钮委托
+  $('messages').addEventListener('click', function (e) {
+    var b = e.target.closest('.abtn'); if (!b) return;
+    var act = b.dataset.act;
+    if (act === 'filter-vendor') {
+      state.vendor = b.dataset.vendor || '';
+      renderDash(); toast(state.vendor ? '已按供应商筛选看板：' + vendorName(state.vendor) : '已清除供应商筛选');
+    } else if (act === 'show-records') {
+      if (state.mode === 'analysis') { /* 看板已在右侧 */ }
+      renderDash();
+      toast('已在右侧明细表定位当前结果');
+    } else if (act === 'show-reconcile') {
+      toast('对账异常：demo-a 12-01 mismatch · 2 条 missing_total（演示）');
+    } else if (act === 'filter-account') {
+      state.vendor = ''; renderDash();
+      var rows = D.records.filter(function (r) { return r.account === b.dataset.account; });
+      $('dash-tbody').innerHTML = rows.map(function (r) { return '<tr data-id="' + D.records.indexOf(r) + '"><td>' + r.date + '</td><td>' + esc(r.vendorName) + '</td><td>' + esc(r.account) + '</td><td>' + esc(r.name) + '</td><td class="num">' + CH.money(r.amount, r.currency) + '</td><td class="num">' + CH.money(r.base) + '</td><td><span class="pill day">' + r.granularity + '</span></td></tr>'; }).join('');
+      $('table-title').textContent = '账号 ' + b.dataset.account + ' · 费用明细';
+      toast('已定位账号 ' + b.dataset.account + ' 的明细');
+    } else if (act === 'set-gran') {
+      state.gran = b.dataset.gran; renderDash(); toast('粒度已切换为 ' + state.gran);
+    } else if (act === 'reset-filter') {
+      state.vendor = ''; renderDash(); toast('已清除筛选');
+    }
+  });
+  // 快捷 chips / 洞察点击
+  document.querySelectorAll('.qchip').forEach(function (b) { b.addEventListener('click', function () { send(b.dataset.q); }); });
+  $('insight-box').addEventListener('click', function (e) {
+    var it = e.target.closest('.insight-item'); if (!it) return;
+    send(it.dataset.q);
+  });
+  // 输入
+  $('chat-send').addEventListener('click', function () { send($('chat-input').value); });
+  $('chat-input').addEventListener('keydown', function (e) { if (e.key === 'Enter') send(this.value); });
+
+  // 右侧交互
+  $('vendor-legend').addEventListener('click', function (e) {
+    var row = e.target.closest('[data-vendor]'); if (!row) return;
+    state.vendor = state.vendor === row.dataset.vendor ? '' : row.dataset.vendor;
+    renderDash();
+    toast(state.vendor ? '已筛选供应商：' + vendorName(state.vendor) : '已清除供应商筛选');
+  });
+  $('chart-donut').addEventListener('click', function () { toast('点击图例或直接提问可下钻供应商（演示）'); });
+  $('dash-vendor-x').addEventListener('click', function () { state.vendor = ''; renderDash(); });
+  $('dash-tbody').addEventListener('click', function (e) {
+    var tr = e.target.closest('tr[data-id]'); if (!tr) return;
+    var r = D.records[Number(tr.dataset.id)];
+    if (r) appendBot('明细 <b>' + esc(r.name) + '</b>（' + r.date + ' · ' + r.account + '）：原币 ' + CH.money(r.amount, r.currency) + '，折算 <b>' + CH.money(r.base) + ' CNY</b>，' + r.granularity + ' · ' + r.recordType + '。');
+  });
+  // 模式切换
+  $('mode-seg').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    this.querySelectorAll('button').forEach(function (x) { x.classList.remove('active'); });
+    b.classList.add('active');
+    state.mode = b.dataset.mode;
+    $('layout').classList.toggle('single', state.mode === 'board');
+    toast(state.mode === 'board' ? '已隐藏助手，仅看板视图（点击「分析视图」恢复）' : '已恢复分析视图（助手 + 看板）');
+  });
+  // 导出报告
+  $('btn-export-report').addEventListener('click', function () {
+    var md = '# CostHub 费用分析报告\n\n- 生成时间：' + new Date().toLocaleString('zh-CN') + '\n- 基准币：CNY\n- 统计粒度：' + state.gran + '\n- 总消费（含税）：¥12,345.67\n- 不含税：¥11,220.12\n- 税额：¥1,125.55\n- 记录数：128（detail 118 / total 10）\n- 供应商：' + (state.vendor ? vendorName(state.vendor) : '全部') + '\n\n## 供应商排行\n' + D.vendors.map(function (v) { return '- ' + v.name + '：' + CH.money(v.value) + '（' + (v.value / D.kpi.total * 100).toFixed(1) + '%）'; }).join('\n') + '\n\n## 异常与对账\n' + D.anomalies.map(function (a) { return '- [' + a.kind + '] ' + a.message; }).join('\n') + '\n';
+    var blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'costhub-ai-report.md';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    toast('已生成并下载 Markdown 分析报告');
+  });
+  $('btn-collect').addEventListener('click', function () { toast('采集完成：新增 100 / 更新 18（演示）'); });
+
+  // 初始化
+  renderCharts(); renderDash();
+  appendBot('你好，我是 <b>CostHub 洞察助手</b> 👋 我可以直接基于当前费用数据回答：本月花了多少？某个供应商花了多少？有哪些对账异常？也可以让我「导出 CSV」或「按月看」。<div class="data-chips"><span class="dchip">当前数据：2026-12</span><span class="dchip">基准币 CNY</span><span class="dchip">DAY · detail</span></div>');
+})();
+</script>
+</body>
+</html>

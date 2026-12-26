@@ -1,0 +1,28 @@
+{
+  "id": "weather_cost",
+  "name": "天气 API 费用（演示插件）",
+  "version": "1.0.0",
+  "kind": "connector",
+  "entrypoint": "plugin:WeatherCostConnector",
+  "plugin_api_version": 1,
+  "author": "CostHub 演示",
+  "description": "最小社区数据源插件：按天生成确定性的天气 API 调用费用，不访问网络。",
+  "tags": ["example", "demo"],
+  "trust_level": "community",
+  "permissions": {},
+  "config_schema": [
+    {
+      "key": "daily_amount",
+      "label": "每日金额",
+      "type": "number",
+      "default": 12.5,
+      "description": "每天生成一条天气 API 费用记录的金额（CNY）"
+    },
+    {
+      "key": "item_name",
+      "label": "费用项名称",
+      "type": "string",
+      "default": "天气 API 调用"
+    }
+  ]
+}

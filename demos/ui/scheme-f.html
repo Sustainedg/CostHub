@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方案 F · 流程向导工作台 — CostHub</title>
+<style>
+  :root { --bg: #f1f6f6; --card: #fff; --line: #e0eaec; --line-2: #edf3f4; --text: #14262b; --soft: #55707a; --faint: #8aa0a8; --teal: #0f766e; --teal-soft: #e2f4f0; --blue: #2563eb; --blue-soft: #e8efff; --amber: #b45309; --amber-soft: #fdf3e2; --ok: #0e9f6e; --ok-soft: #e3f6ef; --red: #dc2626; --red-soft: #fdecec; --radius: 14px; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13.5px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  button, input, select { font: inherit; color: inherit; }
+  .topbar { background: rgba(255,255,255,.9); border-bottom: 1px solid var(--line); backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 30; }
+  .topbar-in { max-width: 1280px; margin: 0 auto; padding: 12px 22px; display: flex; align-items: center; gap: 12px; }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 16px; white-space: nowrap; }
+  .brand .mark { width: 30px; height: 30px; border-radius: 10px; background: linear-gradient(135deg, #0f766e, #14b8a6); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; }
+  .brand small { font-weight: 400; color: var(--faint); font-size: 11.5px; margin-left: 4px; }
+  .spacer { flex: 1; }
+  .btn { border: 1px solid var(--line); background: #fff; border-radius: 9px; padding: 7px 12px; font-size: 12.5px; cursor: pointer; color: var(--text); }
+  .btn:hover { border-color: #b9cdd2; background: #fafcfc; }
+  .btn.primary { background: var(--teal); border-color: var(--teal); color: #fff; font-weight: 600; }
+  .btn.primary:hover { background: #0c655e; }
+  .btn.blue { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
+  .btn.sm { padding: 4px 9px; font-size: 11.5px; }
+  .btn.lg { padding: 11px 22px; font-size: 14px; border-radius: 11px; }
+  .btn:disabled { opacity: .6; cursor: default; }
+  .avatar { width: 30px; height: 30px; border-radius: 50%; background: var(--teal-soft); color: var(--teal); display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 11.5px; }
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 18px 22px 48px; display: flex; flex-direction: column; gap: 16px; }
+  .onboard { background: #fff; border: 1px solid #cfe6e2; border-left: 4px solid var(--teal); border-radius: 12px; padding: 11px 16px; display: flex; align-items: center; gap: 12px; font-size: 12.5px; color: var(--soft); }
+  .onboard b { color: var(--teal); }
+  .onboard .x { margin-left: auto; border: 0; background: none; cursor: pointer; color: var(--faint); font-size: 15px; }
+  .stepper { display: flex; gap: 0; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .step { flex: 1; border: 0; background: transparent; padding: 13px 12px 12px 10px; display: flex; align-items: flex-start; gap: 10px; cursor: pointer; text-align: left; position: relative; border-right: 1px solid var(--line-2); }
+  .step:last-child { border-right: 0; }
+  .step:hover { background: #f8fbfb; }
+  .step.active { background: #f1faf8; }
+  .step.active::after { content: ''; position: absolute; left: 12px; right: 12px; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--teal); }
+  .step .num { width: 28px; height: 28px; border-radius: 50%; background: #eef3f4; color: var(--soft); display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 12.5px; flex-shrink: 0; }
+  .step.done .num { background: var(--ok-soft); color: var(--ok); }
+  .step.doing .num { background: var(--teal); color: #fff; }
+  .step.warn .num { background: var(--amber-soft); color: var(--amber); }
+  .step .st { min-width: 0; }
+  .step .st b { display: block; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .step .st small { display: block; font-size: 10.5px; color: var(--faint); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .step .badge { display: inline-block; font-size: 10px; padding: 1px 6px; border-radius: 999px; margin-top: 4px; font-weight: 600; }
+  .badge.done { background: var(--ok-soft); color: var(--ok); }
+  .badge.doing { background: var(--teal-soft); color: var(--teal); }
+  .badge.todo { background: #eef2f4; color: var(--soft); }
+  .badge.warn { background: var(--amber-soft); color: var(--amber); }
+  .layout { display: grid; grid-template-columns: 1fr 300px; gap: 16px; align-items: start; }
+  .step-panel { display: none; flex-direction: column; gap: 14px; }
+  .step-panel.active { display: flex; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--line-2); flex-wrap: wrap; }
+  .card-head h2 { margin: 0; font-size: 14.5px; }
+  .card-head .hint { font-size: 11.5px; color: var(--faint); }
+  .card-body { padding: 14px 18px 18px; }
+  .grid-cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+  .acct-card { border: 1px solid var(--line); border-radius: 11px; padding: 13px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .acct-card:hover { border-color: #b9d6d2; }
+  .acct-top { display: flex; align-items: center; gap: 10px; }
+  .acct-ic { width: 34px; height: 34px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex-shrink: 0; }
+  .acct-name { font-weight: 600; font-size: 13px; }
+  .acct-sub { font-size: 11px; color: var(--faint); }
+  .acct-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--soft); margin-top: 2px; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600; white-space: nowrap; }
+  .pill.ok { background: var(--ok-soft); color: var(--ok); } .pill.warn { background: var(--amber-soft); color: var(--amber); } .pill.bad { background: var(--red-soft); color: var(--red); } .pill.info { background: var(--blue-soft); color: var(--blue); } .pill.gray { background: #eef2f4; color: var(--soft); }
+  .form-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .field { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--soft); }
+  .field input, .field select { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; background: #fbfdfd; outline: none; }
+  .field input:focus, .field select:focus { border-color: #8cc8c0; }
+  .check-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+  .check-pill { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 12px; cursor: pointer; background: #fff; }
+  .check-pill input { accent-color: var(--teal); margin: 0; }
+  .collect-area { display: flex; align-items: center; gap: 14px; margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--line); flex-wrap: wrap; }
+  .progress-wrap { flex: 1; min-width: 220px; }
+  .progress-label { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--soft); margin-bottom: 5px; }
+  .progress { height: 8px; background: #e9f0f1; border-radius: 99px; overflow: hidden; }
+  .progress > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #0f766e, #2dd4bf); border-radius: 99px; transition: width .35s ease; }
+  .result-box { margin-top: 14px; display: none; }
+  .result-box.show { display: block; }
+  .result-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .rchip { border: 1px solid var(--line); border-radius: 9px; padding: 7px 11px; font-size: 12px; background: #fbfdfd; }
+  .rchip b { font-variant-numeric: tabular-nums; margin-left: 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; padding: 8px 14px; font-size: 11px; color: var(--faint); font-weight: 600; border-bottom: 1px solid var(--line); background: #fafcfc; white-space: nowrap; }
+  td { padding: 8px 14px; border-bottom: 1px solid var(--line-2); white-space: nowrap; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; font-family: Consolas, monospace; }
+  .table-wrap { overflow: auto; }
+  .stat-cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .stat { border: 1px solid var(--line); border-radius: 11px; padding: 12px 14px; background: #fff; }
+  .stat .sl { font-size: 11.5px; color: var(--soft); }
+  .stat .sv { font-size: 23px; font-weight: 700; margin-top: 3px; font-variant-numeric: tabular-nums; }
+  .stat .sm { font-size: 10.5px; color: var(--faint); margin-top: 2px; }
+  .anomaly-mini { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; align-items: flex-start; gap: 10px; margin-bottom: 8px; font-size: 12px; }
+  .anomaly-mini:last-child { margin-bottom: 0; }
+  .anomaly-mini .txt { flex: 1; color: var(--soft); line-height: 1.55; }
+  .target-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .target-card { border: 1px solid var(--line); border-radius: 12px; padding: 13px; display: flex; flex-direction: column; gap: 8px; }
+  .target-card h3 { margin: 0; font-size: 13px; display: flex; align-items: center; gap: 7px; }
+  .target-card .scope { font-size: 11.5px; color: var(--soft); line-height: 1.6; }
+  .target-card .actions { display: flex; gap: 7px; margin-top: 2px; }
+  .export-row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .side { display: flex; flex-direction: column; gap: 14px; position: sticky; top: 76px; }
+  .side .card-body { padding: 14px; }
+  .kpi-line { display: flex; align-items: baseline; justify-content: space-between; padding: 8px 0; border-bottom: 1px dashed var(--line-2); }
+  .kpi-line:last-child { border-bottom: 0; }
+  .kpi-line span { font-size: 12px; color: var(--soft); }
+  .kpi-line b { font-size: 17px; font-variant-numeric: tabular-nums; }
+  .kpi-line b.big { font-size: 22px; }
+  .kpi-line b.amber { color: var(--amber); }
+  .checklist { display: flex; flex-direction: column; gap: 8px; }
+  .check-item { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--soft); }
+  .check-item .ci { width: 18px; height: 18px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; flex-shrink: 0; }
+  .ci.done { background: var(--ok-soft); color: var(--ok); } .ci.warn { background: var(--amber-soft); color: var(--amber); } .ci.todo { background: #eef2f4; color: var(--soft); }
+  @media (max-width: 1080px) { .layout { grid-template-columns: 1fr; } .side { position: static; flex-direction: row; flex-wrap: wrap; } .side .card { flex: 1; min-width: 240px; } .target-grid { grid-template-columns: 1fr; } .stat-cards { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 800px) { .stepper { flex-wrap: wrap; } .step { flex: 1 1 45%; border-bottom: 1px solid var(--line-2); } .grid-cards, .form-grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-in">
+    <div class="brand"><span class="mark">◈</span>CostHub <small>费用归集流程工作台</small></div>
+    <div class="spacer"></div>
+    <button class="btn sm" id="btn-guide">新手引导</button>
+    <span class="btn sm" style="cursor:default;border-color:transparent;color:var(--faint)">最后采集 <b id="last-collect" style="color:var(--text)">10:20:33</b></span>
+    <a class="btn sm" href="scheme-a.html" style="text-decoration:none">查看完整看板 →</a>
+    <span class="avatar">AD</span>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="onboard" id="onboard">
+    <span>👋</span>
+    <span><b>今日费用归集工作流</b>：按下面 5 步完成「数据源 → 采集 → 对账异常 → 推送 → 归档导出」，每一步都有状态提醒；随时可在右侧查看本次概览。</span>
+    <button class="x" id="onboard-x" aria-label="关闭">×</button>
+  </div>
+
+  <nav class="stepper" id="stepper" aria-label="工作流步骤">
+    <button class="step done active" data-step="1">
+      <span class="num">1</span>
+      <span class="st"><b>数据源与账号</b><small>连接器与凭证就绪</small><span class="badge done">已完成</span></span>
+    </button>
+    <button class="step doing" data-step="2">
+      <span class="num">2</span>
+      <span class="st"><b>采集入库</b><small>拉取账单 → 标准化入库</small><span class="badge doing">进行中</span></span>
+    </button>
+    <button class="step warn" data-step="3">
+      <span class="num">3</span>
+      <span class="st"><b>对账与异常</b><small>1 不一致 · 2 缺合计</small><span class="badge warn">有异常</span></span>
+    </button>
+    <button class="step" data-step="4">
+      <span class="num">4</span>
+      <span class="st"><b>推送出口</b><small>3 个财务目标</small><span class="badge todo">待办</span></span>
+    </button>
+    <button class="step" data-step="5">
+      <span class="num">5</span>
+      <span class="st"><b>归档与导出</b><small>原始账单留档 / CSV</small><span class="badge todo">待办</span></span>
+    </button>
+  </nav>
+
+  <div class="layout">
+    <div class="main-panels">
+      <section class="step-panel active" id="panel-1">
+        <div class="card">
+          <div class="card-head">
+            <div><h2>① 数据源与账号</h2><div class="hint">检查每个账号的凭证是否就绪；凭证只从账号显式配置读取，不打印密钥</div></div>
+            <div style="display:flex;gap:8px"><button class="btn sm" id="btn-add-acct">+ 新增账号</button><button class="btn sm" id="btn-check-creds">检查凭证</button></div>
+          </div>
+          <div class="card-body">
+            <div class="grid-cards" id="account-cards"></div>
+            <div style="margin-top:14px;padding:10px 12px;background:#f8fbfb;border:1px dashed #cfe0e2;border-radius:10px;font-size:12px;color:var(--soft)">
+              💡 提示：SaaS 手工账单（CSV/JSON）无需凭证，直接在账号里配置账单文件即可采集；其他连接器通过环境变量名或显式配置解析凭证。
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="step-panel" id="panel-2">
+        <div class="card">
+          <div class="card-head">
+            <div><h2>② 采集入库</h2><div class="hint">选择账号与日期区间，一键采集；采集是幂等的，重复采集只更新不重复计费</div></div>
+          </div>
+          <div class="card-body">
+            <div class="field">
+              <span>采集账号（可多选）</span>
+              <div class="check-row" id="collect-accounts">
+                <label class="check-pill"><input type="checkbox" value="prod" checked> prod · 阿里云百炼</label>
+                <label class="check-pill"><input type="checkbox" value="demo-a" checked> demo-a · OpenAI</label>
+                <label class="check-pill"><input type="checkbox" value="demo-b" checked> demo-b · SaaS</label>
+                <label class="check-pill"><input type="checkbox" value="sandbox"> sandbox · OpenAI</label>
+              </div>
+            </div>
+            <div class="form-grid" style="margin-top:14px">
+              <label class="field">开始日期<input type="date" id="c-start" value="2026-12-01"></label>
+              <label class="field">结束日期<input type="date" id="c-end" value="2026-12-15"></label>
+              <label class="field">采集粒度<select id="c-gran"><option value="DAY">按天 (DAY)</option><option value="MONTH">按月 (MONTH)</option></select></label>
+              <label class="field">默认维度<select><option>跟随账号配置</option><option>API_KEY_DETAIL</option></select></label>
+              <label class="field">归档原始账单<select><option>是（推荐）</option><option>否</option></select></label>
+            </div>
+            <div class="collect-area">
+              <button class="btn primary lg" id="btn-start-collect">▶ 开始采集</button>
+              <div class="progress-wrap">
+                <div class="progress-label"><span id="prog-text">等待开始…</span><span id="prog-pct">0%</span></div>
+                <div class="progress"><i id="prog-bar"></i></div>
+              </div>
+            </div>
+            <div class="result-box" id="collect-result">
+              <div class="result-chips">
+                <span class="rchip">原始记录<b>120</b></span>
+                <span class="rchip">标准化<b>118</b></span>
+                <span class="rchip">新增<b style="color:var(--ok)">100</b></span>
+                <span class="rchip">更新<b style="color:var(--blue)">18</b></span>
+                <span class="rchip">跳过<b>2</b></span>
+                <span class="rchip">告警<b style="color:var(--amber)">1</b></span>
+                <span class="rchip">对账不一致<b style="color:var(--amber)">1</b></span>
+                <span class="rchip">异常<b style="color:var(--amber)">5</b></span>
+              </div>
+              <p style="margin:10px 0 0;font-size:11.5px;color:var(--faint)">告警可定位到原始行：saas_statement.csv 第 3 行缺少金额，已跳过（不会把失败当零费用）。</p>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>最近采集历史</h2><span class="hint">批次日志可在完整看板查看</span></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>时间</th><th>账号</th><th>连接器</th><th>状态</th><th class="num">原始</th><th class="num">新增</th><th class="num">更新</th><th class="num">告警</th></tr></thead>
+            <tbody id="collect-history"></tbody>
+          </table></div>
+        </div>
+      </section>
+
+      <section class="step-panel" id="panel-3">
+        <div class="stat-cards">
+          <div class="stat"><div class="sl">对账一致</div><div class="sv" style="color:var(--ok)">12</div><div class="sm">detail 加总 = total</div></div>
+          <div class="stat"><div class="sl">不一致 mismatch</div><div class="sv" style="color:var(--amber)">1</div><div class="sm">合计 50 vs 明细 30</div></div>
+          <div class="stat"><div class="sl">缺合计行</div><div class="sv" style="color:var(--amber)">2</div><div class="sm">只有明细无法对账</div></div>
+          <div class="stat"><div class="sl">异常记录</div><div class="sv">5</div><div class="sm">尖峰 / 混币种 / 缺币种</div></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <div><h2>③ 对账与异常</h2><div class="hint">同周期 total 合计行 vs detail 明细行；问题项可直接定位处理</div></div>
+            <div style="display:flex;gap:8px"><button class="btn sm" id="btn-recheck">重新对账</button><a class="btn sm" href="scheme-a.html" style="text-decoration:none">去完整看板处理 →</a></div>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>账号</th><th>周期</th><th>粒度</th><th class="num">合计</th><th class="num">明细</th><th class="num">差额</th><th>状态</th><th></th></tr></thead>
+            <tbody id="recon-body"></tbody>
+          </table></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>异常清单</h2><span class="hint">按类型分组，处理后可重新对账</span></div>
+          <div class="card-body" id="anomaly-list"></div>
+        </div>
+      </section>
+
+      <section class="step-panel" id="panel-4">
+        <div class="card">
+          <div class="card-head">
+            <div><h2>④ 推送到业务出口</h2><div class="hint">每个财务目标独立维护幂等投递账本；dry-run 只演练不落产物</div></div>
+            <button class="btn sm" id="btn-test-target">+ 新增财务目标</button>
+          </div>
+          <div class="card-body">
+            <div class="target-grid" id="target-grid"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>最近投递记录</h2><span class="hint">追加型出口只在成功后记状态；重试复用幂等键</span></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>目标</th><th>出口</th><th>状态</th><th class="num">投递</th><th class="num">跳过</th><th>时间</th></tr></thead>
+            <tbody id="deliver-body"></tbody>
+          </table></div>
+        </div>
+      </section>
+
+      <section class="step-panel" id="panel-5">
+        <div class="card">
+          <div class="card-head">
+            <div><h2>⑤ 归档与导出</h2><div class="hint">原始账单与标准化结果均已留档，支持回溯</div></div>
+            <div class="export-row">
+              <button class="btn" id="btn-export-csv">导出 CSV</button>
+              <button class="btn" id="btn-export-jsonl">导出 JSONL</button>
+              <button class="btn primary" id="btn-archive-refresh">刷新归档清单</button>
+            </div>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>来源</th><th>账号</th><th>周期</th><th>类型</th><th class="num">条数</th><th>SHA256</th></tr></thead>
+            <tbody id="archive-body"></tbody>
+          </table></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>最近导出记录</h2><span class="hint">导出与推送共用筛选口径与粒度硬过滤</span></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>时间</th><th>格式</th><th>范围</th><th class="num">条数</th><th>文件</th></tr></thead>
+            <tbody id="export-history">
+              <tr><td>2026-12-10 10:21</td><td>CSV</td><td>DAY · detail · 全部账号</td><td class="num">128</td><td>out/cost_day.csv</td></tr>
+              <tr><td>2026-12-10 10:23</td><td>JSONL</td><td>MONTH · detail · 全部账号</td><td class="num">10</td><td>out/cost_month.jsonl</td></tr>
+            </tbody>
+          </table></div>
+        </div>
+      </section>
+    </div>
+
+    <aside class="side">
+      <div class="card">
+        <div class="card-head"><h2>本次概览</h2><span class="hint">DAY</span></div>
+        <div class="card-body">
+          <div class="kpi-line"><span>总消费（含税）</span><b class="big">¥12,345.67</b></div>
+          <div class="kpi-line"><span>记录数</span><b>128</b></div>
+          <div class="kpi-line"><span>异常待处理</span><b class="amber">5</b></div>
+          <div class="kpi-line"><span>对账不一致</span><b class="amber">1</b></div>
+          <div class="kpi-line"><span>最后采集</span><b style="font-size:13px" id="side-last">10:20:33</b></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>今日工作流</h2><span class="hint">自动推导</span></div>
+        <div class="card-body checklist" id="checklist"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>需要看完整图表？</h2></div>
+        <div class="card-body">
+          <p style="margin:0 0 10px;font-size:12px;color:var(--soft);line-height:1.7">向导之外保留完整看板：KPI、趋势图、供应商占比、明细表、设置与插件市场。</p>
+          <a class="btn primary" href="scheme-a.html" style="display:block;text-align:center;text-decoration:none">打开完整看板 →</a>
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script src="assets/mock.js"></script>
+<script>
+(function () {
+  var D = CH.DATA;
+  var state = { step: 1 };
+  function $(id) { return document.getElementById(id); }
+  var accounts = [
+    { name: 'prod', connector: 'aliyun_bailian', label: '阿里云百炼', color: '#4f6ef7', bg: '#eef2ff', ready: true, mode: '环境变量 AK/SK', status: '凭证就绪' },
+    { name: 'demo-a', connector: 'openai', label: 'OpenAI', color: '#10a37f', bg: '#e6f7f2', ready: true, mode: 'API Key 环境变量', status: '凭证就绪' },
+    { name: 'demo-b', connector: 'saas', label: 'SaaS 手工账单', color: '#c2410c', bg: '#fff1e8', ready: true, mode: '本地账单文件（无需凭证）', status: '无需凭证' },
+    { name: 'sandbox', connector: 'aws', label: 'AWS Cost Explorer', color: '#d97706', bg: '#fef3e2', ready: false, mode: '环境变量 AK/SK', status: '待检查' }
+  ];
+  function renderAccounts() {
+    $('account-cards').innerHTML = accounts.map(function (a, i) {
+      return '<div class="acct-card"><div class="acct-top"><span class="acct-ic" style="background:' + a.bg + ';color:' + a.color + '">' + a.label.slice(0, 1) + '</span><div><div class="acct-name">' + a.name + ' <span class="pill ' + (a.ready ? 'ok' : 'warn') + '">' + a.status + '</span></div><div class="acct-sub">' + a.label + ' · ' + a.connector + '</div></div></div>' +
+        '<div style="font-size:11.5px;color:var(--soft)">凭证方式：' + a.mode + '</div>' +
+        '<div class="acct-foot"><span>最后采集 ' + (a.ready ? '10:20' : '—') + '</span><button class="btn sm" data-check="' + i + '">' + (a.ready ? '重新检查' : '检查凭证') + '</button></div></div>';
+    }).join('');
+  }
+  function renderRecon() {
+    var map = { ok: ['ok', '✓ 一致'], mismatch: ['bad', '✗ 不一致'], missing_total: ['warn', '? 缺合计行'] };
+    $('recon-body').innerHTML = D.reconcile.map(function (r) {
+      var m = map[r.status] || ['gray', r.status];
+      return '<tr><td>' + r.account + '</td><td>' + r.period + '</td><td>' + r.granularity + '</td><td class="num">' + CH.money(r.total) + '</td><td class="num">' + CH.money(r.detail) + '</td><td class="num">' + CH.money(r.diff) + '</td><td><span class="pill ' + m[0] + '">' + m[1] + '</span></td><td><button class="btn sm" data-recon="' + r.account + '">' + (r.status === 'ok' ? '查看' : '处理') + '</button></td></tr>';
+    }).join('');
+  }
+  function renderAnomalies() {
+    $('anomaly-list').innerHTML = D.anomalies.map(function (a, i) {
+      return '<div class="anomaly-mini"><span class="pill ' + (a.severity === 'warning' ? 'warn' : 'info') + '">' + a.kind + '</span><div class="txt"><b>' + a.period + '</b> · ' + CH.esc(a.message) + '</div><button class="btn sm" data-anomaly="' + i + '">查看明细</button></div>';
+    }).join('');
+  }
+  function renderCollectHistory(extra) {
+    var rows = (extra ? [extra] : []).concat(D.collects);
+    $('collect-history').innerHTML = rows.map(function (c) {
+      return '<tr><td>' + c.time + '</td><td>' + c.account + '</td><td>' + c.connector + '</td><td><span class="pill ' + (c.status === 'ok' ? 'ok' : 'warn') + '">' + c.status + '</span></td><td class="num">' + c.raw + '</td><td class="num">' + c.inserted + '</td><td class="num">' + c.updated + '</td><td class="num">' + c.warnings + '</td></tr>';
+    }).join('');
+  }
+  function renderTargets() {
+    $('target-grid').innerHTML = D.targets.map(function (t, i) {
+      return '<div class="target-card"><h3>' + CH.esc(t.name) + ' <span class="pill ok">已启用</span></h3><div class="scope">出口：<b>' + t.integration + '</b><br>范围：' + t.scope.join(' · ') + '<br>最近投递：<span data-last="' + i + '">' + t.last + '</span></div>' +
+        '<div class="actions"><button class="btn sm" data-dry="' + i + '">dry-run</button><button class="btn sm primary" data-push="' + i + '">推送</button></div></div>';
+    }).join('');
+  }
+  function renderDeliveries() {
+    $('deliver-body').innerHTML = D.deliveries.map(function (d) {
+      return '<tr><td>' + CH.esc(d.target) + '</td><td>' + d.integration + '</td><td><span class="pill ' + (d.status === 'ok' ? 'ok' : 'bad') + '">' + d.status + '</span></td><td class="num">' + d.count + '</td><td class="num">' + d.skipped + '</td><td>' + d.time + '</td></tr>';
+    }).join('');
+  }
+  function renderArchives() {
+    var rows = [
+      ['aliyun_bailian', 'prod', '2026-12-01', 'raw', 120, '9f2c…a1'],
+      ['aliyun_bailian', 'prod', '2026-12-01', 'normalized', 118, '7be1…c4'],
+      ['openai', 'demo-a', '2026-12-10', 'raw', 48, '3ad9…e2'],
+      ['saas', 'demo-b', '2026-12-02', 'normalized', 5, 'b640…f8']
+    ];
+    $('archive-body').innerHTML = rows.map(function (r) {
+      return '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td><td>' + r[2] + '</td><td><span class="pill ' + (r[3] === 'raw' ? 'info' : 'ok') + '">' + r[3] + '</span></td><td class="num">' + r[4] + '</td><td>' + r[5] + '</td></tr>';
+    }).join('');
+  }
+  function setStepStatus(step, status, badgeText) {
+    var btn = document.querySelector('.step[data-step="' + step + '"]');
+    if (!btn) return;
+    btn.classList.remove('done', 'doing', 'warn');
+    if (status) btn.classList.add(status);
+    var badge = btn.querySelector('.badge');
+    badge.className = 'badge ' + (status === 'done' ? 'done' : status === 'doing' ? 'doing' : status === 'warn' ? 'warn' : 'todo');
+    badge.textContent = badgeText;
+  }
+  function goStep(n) {
+    state.step = n;
+    document.querySelectorAll('.step').forEach(function (b) { b.classList.toggle('active', Number(b.dataset.step) === n); });
+    document.querySelectorAll('.step-panel').forEach(function (p) { p.classList.toggle('active', p.id === 'panel-' + n); });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  function updateChecklist(doneCollect) {
+    var items = [
+      ['done', '✓', '账号凭证就绪（4 个账号）'],
+      [doneCollect ? 'done' : 'todo', doneCollect ? '✓' : '2', doneCollect ? '今日已采集（3 个账号）' : '今日尚未采集'],
+      ['warn', '!', '对账有 1 条 mismatch 待处理'],
+      ['todo', '4', '推送到财务目标（3 个待推）'],
+      ['todo', '5', '归档与导出（4 个归档）']
+    ];
+    $('checklist').innerHTML = items.map(function (it) {
+      return '<div class="check-item"><span class="ci ' + it[0] + '">' + it[1] + '</span>' + it[2] + '</div>';
+    }).join('');
+  }
+  renderAccounts(); renderRecon(); renderAnomalies(); renderCollectHistory(null); renderTargets(); renderDeliveries(); renderArchives(); updateChecklist(false);
+
+  $('stepper').addEventListener('click', function (e) {
+    var btn = e.target.closest('.step'); if (!btn) return;
+    goStep(Number(btn.dataset.step));
+  });
+  $('onboard-x').addEventListener('click', function () { $('onboard').style.display = 'none'; });
+  $('btn-guide').addEventListener('click', function () {
+    $('onboard').style.display = 'flex';
+    setStepStatus(2, 'doing', '进行中');
+    goStep(2);
+    CH.toast('已回到第 2 步：开始采集（新手引导）');
+  });
+  $('account-cards').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-check]'); if (!b) return;
+    var a = accounts[Number(b.dataset.check)];
+    if (!a.ready) { a.ready = true; a.status = '凭证就绪'; }
+    renderAccounts();
+    CH.toast(a.name + ' 凭证检查通过：' + a.mode + '（不打印密钥）');
+  });
+  $('btn-check-creds').addEventListener('click', function () {
+    accounts.forEach(function (a) { a.ready = true; a.status = a.connector === 'saas' ? '无需凭证' : '凭证就绪'; });
+    renderAccounts(); CH.toast('已检查全部账号凭证：4/4 就绪（演示）');
+  });
+  $('btn-add-acct').addEventListener('click', function () { CH.toast('打开简化版新增账号表单（演示，完整表单见完整看板设置）'); });
+
+  $('btn-start-collect').addEventListener('click', function () {
+    var btn = this, bar = $('prog-bar'), pct = $('prog-pct'), text = $('prog-text');
+    var checked = Array.prototype.slice.call(document.querySelectorAll('#collect-accounts input:checked'));
+    if (!checked.length) { CH.toast('请至少选择一个采集账号'); return; }
+    btn.disabled = true; btn.textContent = '采集中…';
+    var steps = [
+      { p: 18, t: '连接连接器，拉取原始记录…' },
+      { p: 45, t: '第二层标准化：RawRecord → Expense…' },
+      { p: 72, t: '第三层去重 / 分类 / 入库…' },
+      { p: 90, t: '核对 / 异常检测 / 账单归档…' },
+      { p: 100, t: '完成 ✅' }
+    ];
+    var i = 0;
+    var timer = setInterval(function () {
+      if (i >= steps.length) {
+        clearInterval(timer);
+        btn.disabled = false; btn.textContent = '▶ 重新采集';
+        $('collect-result').classList.add('show');
+        var now = new Date().toTimeString().slice(0, 8);
+        $('last-collect').textContent = now; $('side-last').textContent = now;
+        renderCollectHistory({ time: '2026-12-10 ' + now, account: checked.map(function (c) { return c.value; }).join(' / ') || 'prod', connector: '多连接器', status: 'ok', raw: 120, inserted: 100, updated: 18, warnings: 1 });
+        setStepStatus(2, 'done', '已完成');
+        setStepStatus(3, 'warn', '有异常');
+        updateChecklist(true);
+        CH.toast('采集完成：新增 100 / 更新 18 / 跳过 2 / 告警 1（演示）');
+        return;
+      }
+      var s = steps[i++];
+      bar.style.width = s.p + '%'; pct.textContent = s.p + '%'; text.textContent = s.t;
+    }, 420);
+  });
+
+  $('btn-recheck').addEventListener('click', function () { CH.toast('已按受影响桶重新核对：1 mismatch / 2 missing_total（演示）'); });
+  $('recon-body').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-recon]'); if (!b) return;
+    CH.toast('已定位账号 ' + b.dataset.recon + ' 的明细（演示，跳转到完整看板）');
+  });
+  $('anomaly-list').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-anomaly]'); if (!b) return;
+    var a = D.anomalies[Number(b.dataset.anomaly)];
+    CH.toast('异常定位：' + a.kind + ' · ' + a.period + '（演示）');
+  });
+
+  $('target-grid').addEventListener('click', function (e) {
+    var dry = e.target.closest('[data-dry]');
+    var push = e.target.closest('[data-push]');
+    if (dry) {
+      var t = D.targets[Number(dry.dataset.dry)];
+      CH.toast('dry-run：目标 ' + t.name + ' 将投递 128 条，不落产物（演示）');
+    }
+    if (push) {
+      var idx = Number(push.dataset.push);
+      var target = D.targets[idx];
+      push.disabled = true; push.textContent = '推送中…';
+      setTimeout(function () {
+        push.disabled = false; push.textContent = '推送';
+        var now = new Date().toTimeString().slice(0, 8);
+        var lastEl = document.querySelector('[data-last="' + idx + '"]');
+        if (lastEl) lastEl.textContent = '2026-12-10 ' + now;
+        CH.toast('已推送到 ' + target.name + '：新增 128 条（演示，重复推送会按幂等键跳过）');
+        setStepStatus(4, 'done', '已完成');
+      }, 700);
+    }
+  });
+  $('btn-test-target').addEventListener('click', function () { CH.toast('新增财务目标（演示，完整表单见完整看板）'); });
+
+  $('btn-archive-refresh').addEventListener('click', function () { CH.toast('归档清单已刷新（演示）'); });
+  $('btn-export-csv').addEventListener('click', function () { CH.toast('已导出 CSV：out/cost_day.csv（演示）'); });
+  $('btn-export-jsonl').addEventListener('click', function () { CH.toast('已导出 JSONL：out/cost_month.jsonl（演示）'); });
+})();
+</script>
+</body>
+</html>

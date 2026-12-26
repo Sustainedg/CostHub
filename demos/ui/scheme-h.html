@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方案 H · 移动优先卡片流 — CostHub</title>
+<style>
+  :root { --bg: #e8ecf3; --phone-bg: #f5f6fa; --card: #fff; --line: #e6e9f0; --text: #111827; --soft: #5d6880; --faint: #929cb0; --primary: #3478f6; --primary-soft: #eaf1ff; --ok: #16a36a; --warn: #c27803; --bad: #dc2626; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; }
+  body { margin: 0; background: radial-gradient(900px 500px at 50% 0%, #f3f6fc, #e3e8f1); color: var(--text); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; padding: 22px 12px; }
+  button { font: inherit; color: inherit; }
+  .caption { font-size: 12px; color: #68748c; margin-bottom: 10px; text-align: center; line-height: 1.6; }
+  .caption b { color: #33415c; }
+  .phone { position: relative; width: 396px; max-width: 100%; height: min(820px, calc(100vh - 70px)); min-height: 600px; background: var(--phone-bg); border-radius: 38px; border: 10px solid #141922; box-shadow: 0 30px 70px rgba(15,25,50,.28), inset 0 0 0 2px #202838; overflow: hidden; display: flex; flex-direction: column; }
+  .notch { position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: 120px; height: 24px; background: #141922; border-radius: 0 0 15px 15px; z-index: 25; }
+  .status-bar { height: 34px; display: flex; align-items: flex-end; justify-content: space-between; padding: 0 20px 4px; font-size: 11px; font-weight: 600; color: var(--text); background: #fff; flex-shrink: 0; }
+  .appbar { background: #fff; padding: 4px 16px 10px; display: flex; align-items: center; gap: 10px; flex-shrink: 0; border-bottom: 1px solid #f0f2f6; }
+  .appbar .mark { width: 26px; height: 26px; border-radius: 8px; background: linear-gradient(135deg, #3478f6, #6f8dff); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; }
+  .appbar h1 { margin: 0; font-size: 16px; font-weight: 700; flex: 1; }
+  .appbar .av { width: 28px; height: 28px; border-radius: 50%; background: var(--primary-soft); color: var(--primary); font-size: 10.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+  .month-bar { background: #fff; padding: 6px 14px 10px; display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  .month-bar .mnav { border: 0; background: #f2f4f9; width: 30px; height: 30px; border-radius: 50%; cursor: pointer; color: var(--soft); font-size: 13px; display: inline-flex; align-items: center; justify-content: center; }
+  .month-bar .mnav:active { background: #e5e9f2; }
+  .month-bar .mlabel { flex: 1; text-align: center; font-weight: 600; font-size: 14px; }
+  .month-bar .mtag { font-size: 10.5px; color: var(--primary); background: var(--primary-soft); padding: 2px 8px; border-radius: 999px; font-weight: 600; }
+  .screen { flex: 1; overflow-y: auto; padding: 12px 14px 84px; display: none; -webkit-overflow-scrolling: touch; }
+  .screen.active { display: block; }
+  .screen::-webkit-scrollbar { width: 0; }
+  .hero-card { background: linear-gradient(135deg, #3478f6, #5a8bff 55%, #7d9bff); color: #fff; border-radius: 20px; padding: 16px 18px; box-shadow: 0 10px 26px rgba(52,120,246,.32); position: relative; overflow: hidden; }
+  .hero-card::after { content: ''; position: absolute; right: -30px; top: -40px; width: 140px; height: 140px; border-radius: 50%; background: rgba(255,255,255,.12); }
+  .hero-card .hl { font-size: 11.5px; opacity: .86; display: flex; justify-content: space-between; }
+  .hero-card .hv { font-size: 30px; font-weight: 800; letter-spacing: -.6px; margin: 6px 0 4px; font-variant-numeric: tabular-nums; }
+  .hero-card .hf { font-size: 11.5px; opacity: .88; }
+  .hero-card .hf b { font-weight: 700; }
+  .metric-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+  .mcard { background: var(--card); border-radius: 16px; padding: 11px 13px; border: 1px solid var(--line); }
+  .mcard .ml { font-size: 11px; color: var(--faint); }
+  .mcard .mv { font-size: 17px; font-weight: 700; margin-top: 3px; font-variant-numeric: tabular-nums; }
+  .mcard .ms { font-size: 10px; color: var(--faint); margin-top: 1px; }
+  .block { background: var(--card); border-radius: 18px; border: 1px solid var(--line); padding: 13px 14px; margin-top: 12px; }
+  .block-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+  .block-head h3 { margin: 0; font-size: 13px; font-weight: 600; }
+  .block-head .more { font-size: 11px; color: var(--primary); font-weight: 600; cursor: pointer; }
+  .v-row { display: flex; align-items: center; gap: 9px; padding: 7px 0; cursor: pointer; border-radius: 8px; }
+  .v-row:active { background: #f5f7fb; }
+  .v-ic { width: 30px; height: 30px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; }
+  .v-name { flex: 1; font-size: 12.5px; color: var(--soft); }
+  .v-val { font-size: 12px; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .v-pct { width: 38px; text-align: right; font-size: 11px; color: var(--faint); }
+  /* 明细 */
+  .chips-row { display: flex; gap: 7px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 10px; }
+  .chips-row::-webkit-scrollbar { height: 0; }
+  .fchip { flex-shrink: 0; border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 5px 12px; font-size: 11.5px; color: var(--soft); cursor: pointer; }
+  .fchip.active { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
+  .rec-card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 12px 13px; margin-bottom: 10px; display: flex; gap: 11px; align-items: flex-start; cursor: pointer; }
+  .rec-card:active { background: #f9fafd; }
+  .rec-ic { width: 36px; height: 36px; border-radius: 11px; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; flex-shrink: 0; }
+  .rec-main { flex: 1; min-width: 0; }
+  .rec-title { display: flex; align-items: center; gap: 6px; }
+  .rec-title b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rec-sub { font-size: 11px; color: var(--faint); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rec-tags { display: flex; gap: 5px; margin-top: 5px; flex-wrap: wrap; }
+  .rtag { font-size: 10px; padding: 1px 6px; border-radius: 5px; background: #f1f4f9; color: var(--soft); }
+  .rtag.day { background: var(--primary-soft); color: var(--primary); }
+  .rtag.month { background: #fdf3e2; color: var(--warn); }
+  .rtag.total { background: #fdf3e2; color: var(--warn); }
+  .rtag.flag { background: #fdf1df; color: var(--warn); }
+  .rec-amt { text-align: right; flex-shrink: 0; }
+  .rec-amt .a1 { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .rec-amt .a2 { font-size: 10.5px; color: var(--faint); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .empty-mini { text-align: center; color: var(--faint); font-size: 12.5px; padding: 34px 0; }
+  /* 推送 */
+  .target-card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 12px 13px; margin-bottom: 10px; }
+  .target-top { display: flex; align-items: center; gap: 8px; }
+  .target-top b { font-size: 13px; flex: 1; }
+  .target-meta { font-size: 11px; color: var(--faint); margin-top: 4px; line-height: 1.6; }
+  .target-actions { display: flex; gap: 8px; margin-top: 9px; }
+  .tbtn { flex: 1; border: 1px solid var(--line); background: #fff; border-radius: 10px; padding: 8px 0; font-size: 12px; cursor: pointer; }
+  .tbtn.primary { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
+  .tbtn:active { transform: scale(.98); }
+  .deli-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid #f2f4f8; font-size: 12px; }
+  .deli-row:last-child { border-bottom: 0; }
+  .deli-row .dt { flex: 1; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .deli-row .dv { color: var(--faint); font-size: 10.5px; white-space: nowrap; }
+  .dot-status { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+  .dot-status.ok { background: var(--ok); } .dot-status.bad { background: var(--bad); }
+  /* 设置 */
+  .set-group { background: #fff; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; margin-bottom: 12px; }
+  .set-group .sg-title { font-size: 11px; color: var(--faint); padding: 11px 14px 5px; }
+  .set-row { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-top: 1px solid #f2f4f8; cursor: pointer; }
+  .set-row:first-of-type { border-top: 0; }
+  .set-row:active { background: #f7f9fc; }
+  .set-row .si { width: 26px; height: 26px; border-radius: 8px; background: #f1f4f9; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; flex-shrink: 0; }
+  .set-row .sl { flex: 1; font-size: 13px; }
+  .set-row .sv { font-size: 11px; color: var(--faint); }
+  .set-row .arr { color: #c3cad7; font-size: 13px; }
+  /* 底部导航 */
+  .tabbar { position: absolute; left: 0; right: 0; bottom: 0; height: 64px; background: rgba(255,255,255,.96); backdrop-filter: blur(10px); border-top: 1px solid #eceff5; display: grid; grid-template-columns: repeat(4, 1fr); z-index: 15; padding-bottom: 4px; }
+  .tabbtn { border: 0; background: transparent; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 10.5px; color: var(--faint); cursor: pointer; }
+  .tabbtn .ti { font-size: 18px; line-height: 1; }
+  .tabbtn.active { color: var(--primary); font-weight: 600; }
+  /* bottom sheet */
+  .sheet-mask { position: absolute; inset: 0; background: rgba(15,23,42,.36); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 40; }
+  .sheet { position: absolute; left: 0; right: 0; bottom: 0; background: #fff; border-radius: 22px 22px 0 0; max-height: 78%; overflow-y: auto; padding: 8px 16px 22px; transform: translateY(102%); transition: transform .24s cubic-bezier(.2,.8,.25,1); z-index: 41; }
+  body.sheet-open .sheet-mask { opacity: 1; pointer-events: auto; }
+  body.sheet-open .sheet { transform: translateY(0); }
+  .sheet-grab { width: 38px; height: 4px; border-radius: 99px; background: #d8dee9; margin: 4px auto 10px; }
+  .sheet h3 { margin: 0 0 4px; font-size: 15px; }
+  .sheet .s-sub { font-size: 11.5px; color: var(--faint); margin-bottom: 12px; }
+  .kv { display: grid; grid-template-columns: 88px 1fr; gap: 8px 10px; font-size: 12.5px; margin: 0 0 12px; }
+  .kv dt { color: var(--faint); margin: 0; }
+  .kv dd { margin: 0; word-break: break-all; }
+  .raw { background: #101a2e; color: #c9d7ee; border-radius: 12px; padding: 10px 12px; font: 11px/1.6 Consolas, monospace; white-space: pre-wrap; word-break: break-all; margin-bottom: 12px; }
+  .sheet-actions { display: flex; gap: 8px; }
+  @media (max-width: 480px) {
+    body { padding: 0; display: block; background: var(--phone-bg); }
+    .caption { display: none; }
+    .phone { width: 100%; height: 100vh; max-width: none; min-height: 0; border-radius: 0; border: 0; box-shadow: none; }
+    .notch { display: none; }
+    .status-bar { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="caption">方案 H · <b>移动优先卡片流</b> · 390px 视口预览（点击卡片、Tab、按钮均可交互；缩窄窗口即全屏 App 体验）</div>
+<div class="phone" id="phone">
+  <div class="notch"></div>
+  <div class="status-bar"><span id="sb-time">10:24</span><span>5G ▮▮▮ 96%</span></div>
+  <header class="appbar">
+    <span class="mark">◈</span>
+    <h1>CostHub</h1>
+    <span class="av" onclick="switchTab('settings')">AD</span>
+  </header>
+
+  <div class="month-bar">
+    <button class="mnav" id="btn-prev-month">◀</button>
+    <span class="mlabel" id="month-label">2026年12月</span>
+    <button class="mnav" id="btn-next-month">▶</button>
+    <span class="mtag">DAY</span>
+  </div>
+
+  <main class="screen active" id="screen-overview">
+    <div class="hero-card">
+      <div class="hl"><span>总消费（含税 · 基准币 CNY）</span><span>detail 128 条</span></div>
+      <div class="hv">¥12,345.67</div>
+      <div class="hf"><b>▲ 12.3%</b> 较上周期 · 最后采集 10:20:33</div>
+    </div>
+    <div class="metric-grid">
+      <div class="mcard"><div class="ml">不含税金额</div><div class="mv">¥11,220.12</div><div class="ms">同汇率折算</div></div>
+      <div class="mcard"><div class="ml">税额</div><div class="mv">¥1,125.55</div><div class="ms">同汇率折算</div></div>
+      <div class="mcard"><div class="ml">记录数</div><div class="mv">128</div><div class="ms">DAY · detail</div></div>
+      <div class="mcard"><div class="ml">异常待处理</div><div class="mv" style="color:var(--warn)">5</div><div class="ms">1 对账不一致</div></div>
+    </div>
+    <div class="block">
+      <div class="block-head"><h3>消费趋势</h3><span class="more" id="ov-trend-more">按天 ›</span></div>
+      <div id="m-trend"></div>
+    </div>
+    <div class="block">
+      <div class="block-head"><h3>供应商 TOP</h3><span class="more" onclick="CH.toast('查看全部供应商（演示）')">全部 ›</span></div>
+      <div id="m-vendors"></div>
+    </div>
+  </main>
+
+  <main class="screen" id="screen-records">
+    <div class="chips-row" id="m-chips">
+      <button class="fchip active" data-gran="">全部</button>
+      <button class="fchip" data-gran="DAY">DAY</button>
+      <button class="fchip" data-gran="MONTH">MONTH</button>
+      <button class="fchip" id="chip-vendor" hidden></button>
+      <button class="fchip" id="m-filter-btn">筛选 ⚙</button>
+    </div>
+    <div id="m-records"></div>
+  </main>
+
+  <main class="screen" id="screen-push">
+    <div class="block" style="margin-top:0">
+      <div class="block-head"><h3>立即采集</h3><span class="more" id="m-collect">采集全部 ›</span></div>
+      <div style="font-size:11.5px;color:var(--faint);line-height:1.7">上次采集 2026-12-10 10:20:33 · 3 个账号 · 新增 100 / 更新 18 / 告警 1</div>
+    </div>
+    <div class="block-head" style="margin:14px 2px 8px"><h3>财务目标</h3><span class="more" onclick="CH.toast('新增财务目标（演示）')">＋ 新增</span></div>
+    <div id="m-targets"></div>
+    <div class="block">
+      <div class="block-head"><h3>最近投递</h3><span class="more" onclick="CH.toast('查看全部投递记录（演示）')">全部 ›</span></div>
+      <div id="m-deliveries"></div>
+    </div>
+  </main>
+
+  <main class="screen" id="screen-settings">
+    <div class="set-group">
+      <div class="sg-title">数据</div>
+      <div class="set-row" data-setting="采集与存储" data-desc="默认粒度、地域、数据库路径等"><span class="si">⚙</span><span class="sl">采集与存储</span><span class="sv">默认 DAY · 4 账号</span><span class="arr">›</span></div>
+      <div class="set-row" data-setting="账号" data-desc="4 个数据源账号（凭证已脱敏）"><span class="si">☁</span><span class="sl">账号管理</span><span class="sv">4 个</span><span class="arr">›</span></div>
+      <div class="set-row" data-setting="财务目标" data-desc="多实例下游出口与投递账本"><span class="si">◎</span><span class="sl">财务目标</span><span class="sv">3 个</span><span class="arr">›</span></div>
+      <div class="set-row" data-setting="业务出口" data-desc="personal / enterprise / excel / analytics …"><span class="si">⇪</span><span class="sl">业务出口</span><span class="sv">已配置 3 个</span><span class="arr">›</span></div>
+      <div class="set-row" data-setting="插件市场" data-desc="已安装插件与社区市场"><span class="si">◧</span><span class="sl">插件市场</span><span class="sv">2 个已安装</span><span class="arr">›</span></div>
+    </div>
+    <div class="set-group">
+      <div class="sg-title">账户与安全</div>
+      <div class="set-row" data-setting="安全" data-desc="修改登录密码、退出登录"><span class="si">🔒</span><span class="sl">安全</span><span class="sv">admin</span><span class="arr">›</span></div>
+      <div class="set-row" data-setting="关于" data-desc="CostHub 多数据源费用归集 · 四层架构"><span class="si">ℹ</span><span class="sl">关于 CostHub</span><span class="sv">v1.0.0</span><span class="arr">›</span></div>
+    </div>
+  </main>
+
+  <nav class="tabbar" id="tabbar">
+    <button class="tabbtn active" data-tab="overview"><span class="ti">▦</span>概览</button>
+    <button class="tabbtn" data-tab="records"><span class="ti">≡</span>明细</button>
+    <button class="tabbtn" data-tab="push"><span class="ti">⇪</span>推送</button>
+    <button class="tabbtn" data-tab="settings"><span class="ti">⚙</span>设置</button>
+  </nav>
+
+  <div class="sheet-mask" id="sheet-mask"></div>
+  <div class="sheet" id="sheet" aria-hidden="true">
+    <div class="sheet-grab"></div>
+    <div id="sheet-content"></div>
+  </div>
+</div>
+
+<script src="assets/mock.js"></script>
+<script>
+(function () {
+  var D = CH.DATA;
+  var state = { tab: 'overview', gran: '', vendor: '', monthIdx: 1 };
+  var months = ['2026年11月', '2026年12月', '2027年1月'];
+  function $(id) { return document.getElementById(id); }
+  var vendorStyle = {
+    openai: ['#10a37f', '#e6f7f2', 'O'],
+    aliyun_bailian: ['#4f6ef7', '#eef2ff', '百'],
+    aws: ['#d97706', '#fef3e2', 'A'],
+    saas: ['#c2410c', '#fff1e8', 'S'],
+    deepseek: ['#7c3aed', '#f3ebff', 'D']
+  };
+  function vStyle(v) { return vendorStyle[v] || ['#5d6880', '#eef1f6', '?']; }
+
+  function renderOverview() {
+    CH.lineChart($('m-trend'), [{ values: D.trend, color: '#3478f6', areaOpacity: 0.18, dotR: 2 }], { labels: D.trendLabels, height: 120, labelCount: 4, gridColor: 'rgba(120,130,150,.14)' });
+    $('m-vendors').innerHTML = D.vendors.map(function (v) {
+      var st = vStyle(v.key);
+      var pct = (v.value / D.kpi.total * 100).toFixed(1);
+      return '<div class="v-row" data-vendor="' + v.key + '"><span class="v-ic" style="background:' + st[1] + ';color:' + st[0] + '">' + st[2] + '</span><span class="v-name">' + CH.esc(v.name) + '</span><span class="v-val">' + CH.money(v.value) + '</span><span class="v-pct">' + pct + '%</span></div>';
+    }).join('');
+  }
+  function filteredRecords() {
+    return D.records.filter(function (r) {
+      if (state.gran && r.granularity !== state.gran) return false;
+      if (state.vendor && r.vendor !== state.vendor) return false;
+      return true;
+    });
+  }
+  function renderRecords() {
+    var rows = filteredRecords();
+    $('m-records').innerHTML = rows.length ? rows.map(function (r) {
+      var st = vStyle(r.vendor);
+      var id = D.records.indexOf(r);
+      var tags = '<span class="rtag ' + (r.granularity === 'MONTH' ? 'month' : 'day') + '">' + r.granularity + '</span>' +
+        (r.recordType === 'total' ? '<span class="rtag total">total 合计</span>' : '<span class="rtag">detail</span>') +
+        r.flags.map(function (f) { return '<span class="rtag flag">' + f + '</span>'; }).join('');
+      return '<div class="rec-card" data-id="' + id + '">' +
+        '<span class="rec-ic" style="background:' + st[1] + ';color:' + st[0] + '">' + st[2] + '</span>' +
+        '<div class="rec-main"><div class="rec-title"><b>' + CH.esc(r.name) + '</b><span style="color:var(--faint);font-size:11px;margin-left:auto">' + r.date.slice(5) + '</span></div>' +
+        '<div class="rec-sub">' + CH.esc(r.vendorName) + ' · ' + r.account + ' · ' + r.biz + '</div>' +
+        '<div class="rec-tags">' + tags + '</div></div>' +
+        '<div class="rec-amt"><div class="a1">' + CH.money(r.amount, r.currency) + '</div><div class="a2">≈ ' + CH.money(r.base) + '</div></div></div>';
+    }).join('') : '<div class="empty-mini">当前筛选条件下没有记录</div>';
+    var chip = $('chip-vendor');
+    chip.hidden = !state.vendor;
+    if (state.vendor) {
+      chip.textContent = '供应商：' + ((D.vendors.find(function (v) { return v.key === state.vendor; }) || {}).name || state.vendor) + ' ×';
+      chip.classList.add('active');
+    } else { chip.classList.remove('active'); }
+  }
+  function renderPush() {
+    $('m-targets').innerHTML = D.targets.map(function (t, i) {
+      return '<div class="target-card"><div class="target-top"><b>' + CH.esc(t.name) + '</b><span class="rtag day">' + t.integration + '</span></div>' +
+        '<div class="target-meta">范围：' + t.scope.join(' · ') + '<br>最近投递：<span data-last="' + i + '">' + t.last + '</span> · <span style="color:var(--ok)">' + t.status + '</span></div>' +
+        '<div class="target-actions"><button class="tbtn" data-dry="' + i + '">dry-run</button><button class="tbtn primary" data-push="' + i + '">立即推送</button></div></div>';
+    }).join('');
+    $('m-deliveries').innerHTML = D.deliveries.map(function (d) {
+      return '<div class="deli-row"><span class="dot-status ' + (d.status === 'ok' ? 'ok' : 'bad') + '"></span><span class="dt">' + CH.esc(d.target) + ' · ' + d.integration + '</span><span class="dv">' + (d.status === 'ok' ? d.count + ' 条' : '失败') + ' · ' + d.time.slice(11) + '</span></div>';
+    }).join('');
+  }
+  function switchTab(tab) {
+    state.tab = tab;
+    document.querySelectorAll('.screen').forEach(function (s) { s.classList.toggle('active', s.id === 'screen-' + tab); });
+    document.querySelectorAll('.tabbtn').forEach(function (b) { b.classList.toggle('active', b.dataset.tab === tab); });
+    $('phone').querySelector('.screen.active').scrollTop = 0;
+  }
+  window.switchTab = switchTab;
+
+  // bottom sheet
+  function openSheet(html) {
+    $('sheet-content').innerHTML = html;
+    document.body.classList.add('sheet-open');
+  }
+  function closeSheet() { document.body.classList.remove('sheet-open'); }
+  $('sheet-mask').addEventListener('click', closeSheet);
+
+  renderOverview(); renderRecords(); renderPush();
+
+  // Tab
+  $('tabbar').addEventListener('click', function (e) {
+    var b = e.target.closest('.tabbtn'); if (!b) return;
+    switchTab(b.dataset.tab);
+  });
+  // 月份切换
+  $('btn-prev-month').addEventListener('click', function () {
+    state.monthIdx = Math.max(0, state.monthIdx - 1);
+    $('month-label').textContent = months[state.monthIdx];
+    CH.toast('已切换到 ' + months[state.monthIdx] + '（演示）');
+  });
+  $('btn-next-month').addEventListener('click', function () {
+    state.monthIdx = Math.min(months.length - 1, state.monthIdx + 1);
+    $('month-label').textContent = months[state.monthIdx];
+    CH.toast('已切换到 ' + months[state.monthIdx] + '（演示）');
+  });
+  $('ov-trend-more').addEventListener('click', function () { switchTab('records'); });
+  $('m-vendors').addEventListener('click', function (e) {
+    var row = e.target.closest('[data-vendor]'); if (!row) return;
+    state.vendor = row.dataset.vendor; state.gran = '';
+    document.querySelectorAll('#m-chips button[data-gran]').forEach(function (b) { b.classList.toggle('active', b.dataset.gran === ''); });
+    renderRecords(); switchTab('records');
+    CH.toast('已按供应商筛选明细：' + row.querySelector('.v-name').textContent);
+  });
+  $('m-chips').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-gran]');
+    if (b) {
+      state.gran = b.dataset.gran;
+      document.querySelectorAll('#m-chips button[data-gran]').forEach(function (x) { x.classList.toggle('active', x === b); });
+      renderRecords();
+      return;
+    }
+    if (e.target.id === 'm-filter-btn') {
+      openSheet('<h3>筛选条件</h3><div class="s-sub">移动端用底部抽屉承载筛选，不挤占屏幕</div>' +
+        '<div style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px">' +
+        '<button class="tbtn" onclick="CH.toast(\'筛选：日期范围与完整看板一致（演示）\')">日期范围：2026-12-01 ~ 12-15</button>' +
+        '<button class="tbtn" onclick="CH.toast(\'筛选：账号（演示）\')">账号：全部 4 个</button>' +
+        '<button class="tbtn" onclick="CH.toast(\'筛选：供应商（演示）\')">供应商：全部 5 个</button>' +
+        '<button class="tbtn" onclick="CH.toast(\'筛选：费用分类（演示）\')">费用分类：全部</button>' +
+        '</div><div class="sheet-actions"><button class="tbtn" onclick="document.body.classList.remove(\'sheet-open\')">取消</button><button class="tbtn primary" onclick="CH.toast(\'已应用筛选（演示）\');document.body.classList.remove(\'sheet-open\')">应用</button></div>');
+    }
+  });
+  $('chip-vendor').addEventListener('click', function () { state.vendor = ''; renderRecords(); });
+  // 明细卡片 → 详情 sheet
+  $('m-records').addEventListener('click', function (e) {
+    var card = e.target.closest('.rec-card'); if (!card) return;
+    var r = D.records[Number(card.dataset.id)];
+    if (!r) return;
+    openSheet('<h3>' + CH.esc(r.name) + '</h3><div class="s-sub">' + r.date + ' · ' + CH.esc(r.vendorName) + ' · ' + r.account + '</div>' +
+      '<dl class="kv"><dt>原币金额</dt><dd>' + CH.money(r.amount, r.currency) + '（' + r.currency + '）</dd><dt>折算金额</dt><dd>' + CH.money(r.base) + ' CNY（汇率 7.10）</dd><dt>税额</dt><dd>' + CH.money(r.tax) + '</dd><dt>口径</dt><dd>' + r.granularity + ' · ' + r.recordType + '</dd><dt>业务类型</dt><dd>' + CH.esc(r.biz) + '</dd><dt>Key</dt><dd>' + CH.esc(r.key) + '</dd><dt>flags</dt><dd>' + (r.flags.length ? r.flags.join(', ') : '无') + '</dd></dl>' +
+      '<div class="raw">' + CH.esc(JSON.stringify({ connector: r.channel, account: r.account, occurred_at: r.date + 'T00:00:00Z', amount: r.amount, currency: r.currency, transaction_id: 'txn-' + r.date, item: r.name, granularity: r.granularity, record_type: r.recordType }, null, 2)) + '</div>' +
+      '<div class="sheet-actions"><button class="tbtn" onclick="document.body.classList.remove(\'sheet-open\')">关闭</button><button class="tbtn primary" onclick="CH.toast(\'已加入推送预览（演示）\')">加入推送预览</button></div>');
+  });
+  // 推送
+  $('m-collect').addEventListener('click', function () { CH.toast('采集完成：新增 100 / 更新 18（演示）'); });
+  $('m-targets').addEventListener('click', function (e) {
+    var dry = e.target.closest('[data-dry]');
+    var push = e.target.closest('[data-push]');
+    if (dry) { CH.toast('dry-run：将投递 128 条，不落产物（演示）'); }
+    if (push) {
+      var i = Number(push.dataset.push);
+      push.disabled = true; push.textContent = '推送中…';
+      setTimeout(function () {
+        push.disabled = false; push.textContent = '立即推送';
+        var el = document.querySelector('[data-last="' + i + '"]');
+        if (el) el.textContent = '2026-12-10 ' + new Date().toTimeString().slice(0, 8);
+        CH.toast('已推送到 ' + D.targets[i].name + '：128 条（演示）');
+      }, 650);
+    }
+  });
+  // 设置
+  $('screen-settings').addEventListener('click', function (e) {
+    var row = e.target.closest('.set-row'); if (!row) return;
+    openSheet('<h3>' + CH.esc(row.dataset.setting) + '</h3><div class="s-sub">' + CH.esc(row.dataset.desc) + '</div>' +
+      '<div style="font-size:12.5px;color:var(--soft);line-height:1.8;margin-bottom:12px">演示版用底部抽屉承载二级设置页：最终实现中这里会打开完整表单（账号凭证、出口 schema、财务目标 scope、插件市场等），并保持所有敏感字段脱敏展示。</div>' +
+      '<div class="sheet-actions"><button class="tbtn" onclick="document.body.classList.remove(\'sheet-open\')">关闭</button><button class="tbtn primary" onclick="CH.toast(\'打开完整设置页（演示）\');document.body.classList.remove(\'sheet-open\')">进入设置</button></div>');
+  });
+  // 顶部状态时间
+  $('sb-time').textContent = new Date().toTimeString().slice(0, 5);
+})();
+</script>
+</body>
+</html>

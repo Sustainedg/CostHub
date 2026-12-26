@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CostHub 看板重构 · 10 个设计方向（静态演示）</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: #f4f6fa; color: #1b2230; -webkit-font-smoothing: antialiased; }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 40px 24px 64px; }
+  .hero { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-end; justify-content: space-between; margin-bottom: 28px; }
+  .hero h1 { margin: 0 0 8px; font-size: 30px; letter-spacing: -.4px; }
+  .hero p { margin: 0; color: #657089; font-size: 14px; max-width: 720px; line-height: 1.7; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 5px 12px; border-radius: 999px; background: #e8edff; color: #3b5bdb; font-weight: 600; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 20px; }
+  .card { background: #fff; border: 1px solid #e5e9f1; border-radius: 16px; overflow: hidden; text-decoration: none; color: inherit; display: flex; flex-direction: column; transition: transform .18s, box-shadow .18s, border-color .18s; }
+  .card:hover { transform: translateY(-3px); box-shadow: 0 14px 34px rgba(25, 39, 75, .12); border-color: #c9d4ee; }
+  .preview { height: 150px; padding: 14px; position: relative; overflow: hidden; }
+  .preview .mini { position: absolute; inset: 14px; display: flex; gap: 8px; }
+  .preview .side { width: 46px; border-radius: 8px; background: rgba(255,255,255,.55); }
+  .preview .main { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+  .preview .row { display: flex; gap: 8px; }
+  .preview .blk { border-radius: 6px; background: rgba(255,255,255,.62); flex: 1; }
+  .preview .tall { flex: 2; }
+  .preview .dot { width: 8px; height: 8px; border-radius: 50%; background: rgba(255,255,255,.85); }
+  .p-a { background: linear-gradient(135deg, #eef3ff, #dfe8ff); }
+  .p-b { background: linear-gradient(135deg, #0d1117, #1b2434); }
+  .p-c { background: linear-gradient(135deg, #06122b, #102d5c 55%, #2b1a56); }
+  .p-d { background: linear-gradient(135deg, #eef4fb, #dfeaf8); }
+  .p-e { background: linear-gradient(135deg, #f1f3f9, #e6e9f5); }
+  .p-f { background: linear-gradient(135deg, #e9f7f3, #dcefee); }
+  .p-g { background: linear-gradient(135deg, #eef1f5, #e2e8f0); }
+  .p-h { background: linear-gradient(135deg, #eef2ff, #e6ecff); }
+  .p-i { background: linear-gradient(135deg, #faf8f3, #f0ece3); }
+  .p-j { background: linear-gradient(135deg, #eef0ff, #f2e8ff 60%, #e6f2ff); }
+  .p-b .blk, .p-b .side { background: rgba(255,255,255,.08); }
+  .p-c .blk, .p-c .side { background: rgba(120, 190, 255, .14); }
+  .p-i .blk, .p-i .side { background: rgba(120, 110, 90, .12); border-radius: 2px; }
+  .body { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+  .title-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .title-row h2 { margin: 0; font-size: 16px; }
+  .letter { width: 26px; height: 26px; border-radius: 8px; background: #edf2ff; color: #3b5bdb; font-weight: 700; font-size: 13px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .desc { margin: 0; font-size: 13px; line-height: 1.65; color: #5d6982; flex: 1; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tag { font-size: 11px; padding: 3px 8px; border-radius: 6px; background: #f0f3f9; color: #5d6982; }
+  .open { font-size: 12px; color: #3b5bdb; font-weight: 600; margin-top: 4px; }
+  .footer { margin-top: 34px; font-size: 12.5px; color: #7b869c; line-height: 1.8; background: #fff; border: 1px dashed #d5ddeb; border-radius: 12px; padding: 16px 20px; }
+  .footer code { background: #f1f4fa; padding: 1px 6px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <div>
+      <h1>CostHub 看板重构 · 10 个设计方向</h1>
+      <p>全部为可直接打开的静态 HTML 演示（mock 数据，不连云后端）。每个页面都按各自方案做了真实排版与核心交互，点进去就能直观对比风格与手感。</p>
+    </div>
+    <span class="badge">● 10 个可交互 HTML Demo</span>
+  </div>
+
+  <div class="grid">
+    <a class="card" href="scheme-a.html">
+      <div class="preview p-a"><div class="mini"><div class="side"></div><div class="main"><div class="row"><div class="blk"></div><div class="blk"></div><div class="blk"></div></div><div class="blk tall"></div><div class="row"><div class="blk"></div><div class="blk"></div></div></div></div></div>
+      <div class="body">
+        <div class="title-row"><h2>清爽 SaaS 工作台</h2><span class="letter">A</span></div>
+        <p class="desc">侧边栏 + Bento 卡片 + 子页面路由。实时筛选、金额 chips、点击图表下钻明细。最像成熟 SaaS 的稳妥升级。</p>
+        <div class="tags"><span class="tag">浅色</span><span class="tag">侧边栏</span><span class="tag">下钻</span></div>
+        <span class="open">打开方案 A →</span>
+      </div>
+    </a>
+
+    <a class="card" href="scheme-b.html">
+      <div class="preview p-b"><div class="mini"><div class="side"></div><div class="main"><div class="row"><div class="blk"></div><div class="blk"></div><div class="blk"></div><div class="blk"></div><div class="blk"></div></div><div class="row"><div class="blk tall"></div><div class="blk"></div></div><div class="blk"></div></div></div></div>
+      <div class="body">
+        <div class="title-row"><h2>金融终端 Pro</h2><span class="letter">B</span></div>
+        <p class="desc">深色高密度专业台。Ctrl+K 命令面板、键盘快捷键、事件流、可切换密度表格，专业感拉满。</p>
+        <div class="tags"><span class="tag">深色</span><span class="tag">命令面板</span><span class="tag">高密度</span></div>
+        <span class="open">打开方案 B →</span>
+      </div>
+    </a>
+
+    <a class="card" href="scheme-c.html">
+      <div class="preview p-c"><div class="mini"><div class="main"><div class="row"><div class="blk"></div><div class="blk"></div><div class="blk"></div><div class="blk"></div></div><div class="row"><div class="blk tall"></div><div class="blk"></div></div><div class="row"><div class="blk"></div><div class="blk"></div></div></div></div></div>
+      <div class="body">
+        <div class="title-row"><h2>大屏指挥中心</h2><span class="letter">C</span></div>
+        <p class="desc">16:9 深空霓虹投屏视图：自动轮播维度、呼吸状态灯、脱敏演示模式，适合汇报与会议室。</p>
+        <div class="tags"><span class="tag">大屏</span><span class="tag">轮播</span><span class="tag">演示模式</span></div>
+        <span class="open">打开方案 C →</span>
+      </div>
+    </a>
+
+    <a class="card" href="scheme-d.html">
+      <div class="preview p-d"><div class="mini"><div class="main"><div class="row"><div class="blk"></div></div><div class="row"><div class="blk"></div><div class="blk"></div><div class="blk"></div><div class="blk"></div></div><div class="row"><div class="blk tall"></div><div class="blk"></div></div></div></div></div>
+      <div class="body">
+        <div class="title-row"><h2>口径健康仪表盘</h2><span class="letter">D</span></div>
+        <p class="desc">把 DAY/MONTH、detail/total、粒度回退做成显式状态条与健康分，可对账下钻、导出健康报告。</p>
+        <div class="tags"><span class="tag">数据治理</span><span class="tag">口径状态条</span><span class="tag">对账</span></div>
+        <span class="open">打开方案 D →</span>
+      </div>
+    </a>
+
+    <a class="card" href="scheme-e.html">
+      <div class="preview p-e"><div class="mini"><div class="side"></div><div class="main"><div class="blk tall"></div><div class="row"><div class="blk"></div><div class="blk"></div></div><div class="blk"></div></div></div></div>
+      <div class="body">
+        <div class="title-row"><h2>双栏分析工作台</h2><span class="letter">E</span></div>
+        <p class="desc">左筛选栏 + 右侧图表/明细分屏；点图表即联动过滤明细，面包屑逐级撤销，行点击打开详情抽屉。</p>
+        <div class="tags"><span class="tag">交叉筛选</span><span class="tag">下钻抽屉</span><span class="tag">分析</span></div>
+        <span class="open">打开方案 E →</span>
+      </div>
+    </a>
+
+    <a class="card" href="scheme-f.html">
+      <div class="preview p-f"><div class="mini"><div class="main"><div class="row"><div class="blk"></div><div class="blk"></div><div class="blk"></div><div class="blk"></div><div class="blk"></div></div><div class="blk tall"></div><div class="row"><div class="blk"></div><div class="blk"></div></div></div></div></div>
+      <div class="body">
+        <div class="title-row"><h2>流程向导工作台</h2><span class="letter">F</span></div>
+        <p class="desc">按 采集→对账→异常→推送→归档 五步 SOP 组织界面，每步一屏专注操作，新手零学习成本。</p>
+        <div class="tags"><span class="tag">步骤条</span><span class="tag">SOP</span><span class="tag">新手指引</span></div>
+        <span class="open">打开方案 F →</span>
+      </div>
+    </a>
+
+    <a class="card" href="scheme-g.html">
+      <div class="preview p-g"><div class="mini"><div class="main"><div class="row"><div class="blk"></div><div class="blk"></div><div class="blk tall"></div></div><div class="row"><div class="blk"></div><div class="blk"></div><div class="blk"></div></div></div></div></div>
+      <div class="body">
+        <div class="title-row"><h2>可拖拽模块化工作台</h2><span class="letter">G</span></div>
+        <p class="desc">Widget 网格布局自由拖拽排序、增删组件、三套角色预设，布局自动保存，像搭积木一样搭看板。</p>
+        <div class="tags"><span class="tag">拖拽</span><span class="tag">Widget</span><span class="tag">角色预设</span></div>
+        <span class="open">打开方案 G →</span>
+      </div>
+    </a>
+
+    <a class="card" href="scheme-h.html">
+      <div class="preview p-h"><div class="mini" style="justify-content:center"><div class="blk" style="max-width:120px;border-radius:14px;position:relative;overflow:hidden"><div style="position:absolute;left:10px;right:10px;top:12px;height:26px;border-radius:6px;background:rgba(255,255,255,.75)"></div><div style="position:absolute;left:10px;right:10px;top:46px;bottom:34px;border-radius:10px;background:rgba(255,255,255,.55)"></div><div style="position:absolute;left:10px;right:10px;bottom:8px;height:18px;border-radius:6px;background:rgba(255,255,255,.8)"></div></div></div></div>
+      <div class="body">
+        <div class="title-row"><h2>移动优先卡片流 App</h2><span class="letter">H</span></div>
+        <p class="desc">底部 Tab + 卡片流 + bottom sheet，手机端原生体验；桌面端自动增强为两栏。管理层随时看数。</p>
+        <div class="tags"><span class="tag">移动端</span><span class="tag">卡片流</span><span class="tag">Bottom sheet</span></div>
+        <span class="open">打开方案 H →</span>
+      </div>
+    </a>
+
+    <a class="card" href="scheme-i.html">
+      <div class="preview p-i"><div class="mini"><div class="main"><div class="row" style="height:34px"><div class="blk tall" style="border-radius:2px"></div><div class="blk" style="border-radius:2px"></div><div class="blk" style="border-radius:2px"></div><div class="blk" style="border-radius:2px"></div></div><div style="height:1px;background:rgba(100,90,70,.25)"></div><div class="blk tall" style="border-radius:2px;background:rgba(120,110,90,.08)"></div><div class="row"><div class="blk" style="border-radius:2px"></div><div class="blk" style="border-radius:2px"></div></div></div></div></div>
+      <div class="body">
+        <div class="title-row"><h2>极简编辑风</h2><span class="letter">I</span></div>
+        <p class="desc">黑白排版、巨型数字、1px 细线与单一朱红强调色，无卡片阴影。设计感与辨识度最高，适合品牌化。</p>
+        <div class="tags"><span class="tag">极简</span><span class="tag">编辑排版</span><span class="tag">高对比</span></div>
+        <span class="open">打开方案 I →</span>
+      </div>
+    </a>
+
+    <a class="card" href="scheme-j.html">
+      <div class="preview p-j"><div class="mini"><div class="side"></div><div class="main"><div class="row"><div class="blk"></div><div class="blk"></div></div><div class="blk tall"></div><div class="row"><div class="blk"></div><div class="blk"></div></div></div></div></div>
+      <div class="body">
+        <div class="title-row"><h2>AI 洞察助手</h2><span class="letter">J</span></div>
+        <p class="desc">左侧对话 + 自动洞察摘要，右侧精炼看板；用中文问句直接查数（前端规则解析，无需后端 LLM）。</p>
+        <div class="tags"><span class="tag">对话式</span><span class="tag">智能洞察</span><span class="tag">问句查数</span></div>
+        <span class="open">打开方案 J →</span>
+      </div>
+    </a>
+  </div>
+
+  <div class="footer">
+    <strong>说明：</strong>这些是纯静态演示（mock 数据、无后端），用于对比视觉与交互；选定方案后将按对应设计改造 <code>costhub/web/static/</code>，接入真实 <code>/api/*</code> 接口并保持零构建。<br>
+    数据口径遵循 CostHub 规范：金额汇总使用基准币 <code>amount_base</code>，DAY 与 MONTH 严格隔离，<code>detail</code> 才计费、<code>total</code> 只对账。页面中可体验的交互（筛选、下钻、命令面板、拖拽、对话、导出等）均为前端演示逻辑。
+  </div>
+</div>
+<script src="assets/mock.js"></script>
+</body>
+</html>

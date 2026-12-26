@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方案 B · 金融终端 Pro — CostHub</title>
+<style>
+  :root { --bg: #0d1117; --panel: #161b22; --panel-2: #1b222c; --line: #263041; --line-2: #1f2836; --text: #e6edf3; --soft: #9aa7b8; --faint: #6b7788; --accent: #35d0a8; --amber: #e3b341; --red: #f85149; --blue: #58a6ff; --purple: #bc8cff; --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  button, input, select { font: inherit; color: inherit; }
+  .topbar { height: 52px; display: flex; align-items: center; gap: 10px; padding: 0 16px; background: #0b0f15; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 30; }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; letter-spacing: .2px; white-space: nowrap; }
+  .brand em { color: var(--accent); font-style: normal; }
+  .t-select, .t-btn { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; font-size: 12px; color: var(--soft); cursor: pointer; }
+  .t-select:hover, .t-btn:hover { border-color: #3b4a60; color: var(--text); }
+  .t-btn.primary { background: rgba(53,208,168,.14); border-color: rgba(53,208,168,.45); color: var(--accent); font-weight: 600; }
+  .t-btn.amber { color: var(--amber); border-color: rgba(227,179,65,.4); background: rgba(227,179,65,.08); }
+  .kbd { font-family: var(--mono); font-size: 10.5px; border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; color: var(--faint); background: #0e141c; }
+  .spacer { flex: 1; }
+  .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px rgba(53,208,168,.16); display: inline-block; margin-right: 6px; }
+  .last { font-size: 11.5px; color: var(--soft); display: flex; align-items: center; white-space: nowrap; }
+  .avatar { width: 28px; height: 28px; border-radius: 6px; background: #1f2a3a; border: 1px solid var(--line); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; color: var(--accent); font-family: var(--mono); }
+  .shell { display: flex; min-height: calc(100vh - 52px); }
+  .side { width: 196px; flex-shrink: 0; border-right: 1px solid var(--line); background: #0f141b; padding: 12px 8px; position: sticky; top: 52px; height: calc(100vh - 52px); overflow: auto; }
+  .side-label { font-size: 10px; letter-spacing: .8px; color: var(--faint); padding: 10px 9px 5px; text-transform: uppercase; }
+  .snav { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 9px; border: 0; background: transparent; color: var(--soft); border-radius: 6px; cursor: pointer; text-align: left; font-size: 12.5px; margin-bottom: 1px; }
+  .snav:hover { background: #18202b; color: var(--text); }
+  .snav.active { background: rgba(53,208,168,.1); color: var(--accent); font-weight: 600; }
+  .snav .n { font-family: var(--mono); font-size: 10px; color: var(--faint); width: 14px; }
+  .snav .badge { margin-left: auto; background: rgba(227,179,65,.14); color: var(--amber); font-size: 10px; padding: 0 5px; border-radius: 999px; font-family: var(--mono); }
+  .main { flex: 1; min-width: 0; padding: 14px 16px 40px; display: flex; flex-direction: column; gap: 12px; }
+  .view { display: none; flex-direction: column; gap: 12px; }
+  .view.active { display: flex; }
+  .kpi-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
+  .kcard { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 11px 13px; position: relative; overflow: hidden; }
+  .kcard::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--line); }
+  .kcard.accent::before { background: var(--accent); } .kcard.amber::before { background: var(--amber); }
+  .kcard .kl { font-size: 10.5px; color: var(--faint); letter-spacing: .4px; display: flex; justify-content: space-between; }
+  .kcard .kv { font-family: var(--mono); font-size: 21px; font-weight: 600; margin-top: 5px; font-variant-numeric: tabular-nums; letter-spacing: -.4px; }
+  .kcard .kf { font-size: 10.5px; color: var(--soft); margin-top: 4px; }
+  .up { color: var(--accent); } .down { color: var(--red); }
+  .grid-main { display: grid; grid-template-columns: 1.6fr 1fr; gap: 12px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .phead { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--line-2); }
+  .phead h2 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .3px; }
+  .phead .hint { font-size: 10.5px; color: var(--faint); }
+  .phead .tools { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+  .tile-btn { background: transparent; border: 1px solid var(--line); color: var(--soft); border-radius: 5px; padding: 3px 8px; font-size: 11px; cursor: pointer; }
+  .tile-btn:hover { color: var(--text); border-color: #3b4a60; }
+  .tile-btn.active { color: var(--accent); border-color: rgba(53,208,168,.45); background: rgba(53,208,168,.08); }
+  .pbody { padding: 10px 12px 12px; }
+  .feed { display: flex; flex-direction: column; gap: 0; max-height: 248px; overflow: auto; }
+  .feed-item { display: flex; gap: 9px; padding: 8px 0; border-bottom: 1px dashed var(--line-2); font-size: 11.5px; }
+  .feed-item:last-child { border-bottom: 0; }
+  .feed-dot { width: 6px; height: 6px; border-radius: 50%; margin-top: 5px; flex-shrink: 0; background: var(--accent); }
+  .feed-dot.amber { background: var(--amber); } .feed-dot.red { background: var(--red); } .feed-dot.blue { background: var(--blue); }
+  .feed-item .ft { font-family: var(--mono); font-size: 10px; color: var(--faint); }
+  .feed-item .fm { color: var(--soft); line-height: 1.45; }
+  .feed-item .fm b { color: var(--text); font-weight: 600; }
+  /* table */
+  .tbl-tools { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line-2); flex-wrap: wrap; }
+  .tbl-tools input { background: #0e141c; border: 1px solid var(--line); border-radius: 5px; padding: 4px 9px; font-size: 11.5px; color: var(--text); outline: none; width: 200px; }
+  .tbl-wrap { overflow: auto; max-height: 460px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  thead th { position: sticky; top: 0; z-index: 2; background: #121820; color: var(--faint); text-align: left; font-weight: 500; font-size: 10.5px; letter-spacing: .3px; padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; cursor: pointer; user-select: none; }
+  thead th:hover { color: var(--text); }
+  tbody td { padding: 7px 10px; border-bottom: 1px solid var(--line-2); white-space: nowrap; color: var(--soft); font-variant-numeric: tabular-nums; }
+  tbody tr:hover td { background: #1a2330; color: var(--text); }
+  tbody tr.selected td { background: rgba(53,208,168,.07); }
+  td.num, th.num { text-align: right; font-family: var(--mono); }
+  td.rownum { color: var(--faint); font-family: var(--mono); font-size: 10.5px; width: 36px; }
+  tbody input[type=checkbox], thead input[type=checkbox] { accent-color: var(--accent); cursor: pointer; }
+  body.compact tbody td { padding: 4px 10px; font-size: 11.5px; }
+  body.compact thead th { padding: 5px 10px; }
+  .tag { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-family: var(--mono); border: 1px solid var(--line); color: var(--soft); }
+  .tag.day { color: var(--blue); border-color: rgba(88,166,255,.35); background: rgba(88,166,255,.08); }
+  .tag.total { color: var(--amber); border-color: rgba(227,179,65,.35); background: rgba(227,179,65,.08); }
+  .tag.ok { color: var(--accent); border-color: rgba(53,208,168,.35); background: rgba(53,208,168,.08); }
+  .tag.bad { color: var(--red); border-color: rgba(248,81,73,.35); background: rgba(248,81,73,.08); }
+  .tag.warn { color: var(--amber); border-color: rgba(227,179,65,.35); background: rgba(227,179,65,.08); }
+  .batch-bar { position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 20px); background: #16212e; border: 1px solid rgba(53,208,168,.35); border-radius: 9px; padding: 8px 12px; display: flex; gap: 10px; align-items: center; opacity: 0; pointer-events: none; transition: all .18s; z-index: 35; box-shadow: 0 12px 30px rgba(0,0,0,.45); font-size: 12px; }
+  .batch-bar.show { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
+  .batch-bar b { font-family: var(--mono); color: var(--accent); }
+  /* command palette */
+  .cmd-mask { position: fixed; inset: 0; background: rgba(3,6,10,.62); display: none; align-items: flex-start; justify-content: center; padding-top: 12vh; z-index: 60; }
+  .cmd-mask.show { display: flex; }
+  .cmd-box { width: min(560px, 92vw); background: #141b24; border: 1px solid #33415a; border-radius: 10px; box-shadow: 0 24px 70px rgba(0,0,0,.6); overflow: hidden; }
+  .cmd-input { width: 100%; border: 0; border-bottom: 1px solid var(--line); background: transparent; padding: 13px 15px; font-size: 14px; color: var(--text); outline: none; }
+  .cmd-list { list-style: none; margin: 0; padding: 6px; max-height: 320px; overflow: auto; }
+  .cmd-list li { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 6px; cursor: pointer; font-size: 12.5px; color: var(--soft); }
+  .cmd-list li .ci { width: 20px; text-align: center; color: var(--faint); }
+  .cmd-list li.active, .cmd-list li:hover { background: #1e2937; color: var(--text); }
+  .cmd-list li .ck { margin-left: auto; font-size: 10px; color: var(--faint); font-family: var(--mono); }
+  .cmd-foot { padding: 7px 13px; border-top: 1px solid var(--line); font-size: 10.5px; color: var(--faint); display: flex; gap: 12px; }
+  .placeholder-panel { padding: 22px; }
+  .placeholder-panel h3 { margin: 0 0 6px; font-size: 14px; }
+  .placeholder-panel p { margin: 0 0 14px; color: var(--soft); font-size: 12px; line-height: 1.7; }
+  @media (max-width: 1100px) { .kpi-row { grid-template-columns: repeat(3, 1fr); } .grid-main { grid-template-columns: 1fr; } }
+  @media (max-width: 760px) { .side { display: none; } .topbar .t-select { display: none; } }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><em>◈</em> CostHub <span class="kbd">PRO</span></div>
+  <select class="t-select" title="日期范围"><option>2026-11-16 ~ 2026-12-15</option><option>近 7 天</option><option>本月</option></select>
+  <select class="t-select" id="top-gran" title="粒度"><option value="DAY">粒度 DAY</option><option value="MONTH">粒度 MONTH</option></select>
+  <select class="t-select" title="账号"><option>账号 全部</option><option>prod</option><option>demo-a</option><option>demo-b</option></select>
+  <select class="t-select" title="供应商"><option>供应商 全部</option><option>openai</option><option>aliyun_bailian</option><option>aws</option></select>
+  <div class="spacer"></div>
+  <button class="t-btn" id="btn-cmd">⌘K 命令面板</button>
+  <span class="last"><span class="status-dot"></span>采集 <span id="last-collect" style="font-family:var(--mono);margin-left:4px">10:20:33</span></span>
+  <button class="t-btn" id="btn-refresh">↻</button>
+  <button class="t-btn primary" id="btn-collect">⚡ 采集</button>
+  <span class="avatar">AD</span>
+</header>
+
+<div class="shell">
+  <aside class="side">
+    <div class="side-label">Workspace</div>
+    <button class="snav active" data-view="overview"><span class="n">01</span>总览</button>
+    <button class="snav" data-view="records"><span class="n">02</span>明细</button>
+    <button class="snav" data-view="reconcile"><span class="n">03</span>对账<span class="badge">2</span></button>
+    <button class="snav" data-view="reconcile"><span class="n">04</span>异常<span class="badge">5</span></button>
+    <button class="snav" data-view="generic" data-title="账单归档"><span class="n">05</span>归档</button>
+    <button class="snav" data-view="generic" data-title="财务目标"><span class="n">06</span>目标</button>
+    <button class="snav" data-view="generic" data-title="投递记录"><span class="n">07</span>投递</button>
+    <div class="side-label">System</div>
+    <button class="snav" data-view="generic" data-title="插件市场"><span class="n">08</span>插件</button>
+    <button class="snav" data-view="settings"><span class="n">09</span>系统设置</button>
+  </aside>
+
+  <main class="main">
+    <!-- 总览 -->
+    <section class="view active" id="view-overview">
+      <div class="kpi-row">
+        <div class="kcard accent"><div class="kl">含税总额 <span>CNY</span></div><div class="kv">¥12,345.67</div><div class="kf"><span class="up">▲ 12.3%</span> 较上周期</div></div>
+        <div class="kcard"><div class="kl">不含税</div><div class="kv">¥11,220.12</div><div class="kf"><span class="up">▲ 10.8%</span></div></div>
+        <div class="kcard"><div class="kl">税额</div><div class="kv">¥1,125.55</div><div class="kf">同汇率折算</div></div>
+        <div class="kcard"><div class="kl">记录数</div><div class="kv">128</div><div class="kf">detail 明细</div></div>
+        <div class="kcard amber"><div class="kl">异常待处理 <span>!</span></div><div class="kv" style="color:var(--amber)">5</div><div class="kf">1 尖峰 · 1 混币种 · 3 缺合计</div></div>
+      </div>
+      <div class="grid-main">
+        <div class="panel">
+          <div class="phead">
+            <h2>消费趋势</h2><span class="hint">DAY · 基准币 CNY</span>
+            <div class="tools">
+              <button class="tile-btn" id="btn-compare">对比上周期</button>
+              <button class="tile-btn" id="btn-log">对数轴</button>
+              <button class="tile-btn" onclick="CH.toast('已导出趋势 CSV（演示）', {dark:true})">导出</button>
+            </div>
+          </div>
+          <div class="pbody" id="chart-trend"></div>
+        </div>
+        <div class="panel">
+          <div class="phead"><h2>实时事件流</h2><span class="hint">采集 / 异常 / 投递</span></div>
+          <div class="pbody"><div class="feed" id="feed"></div></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="phead"><h2>明细</h2><span class="hint" id="ov-count"></span><div class="tools"><button class="tile-btn" id="btn-to-records">展开全部 →</button></div></div>
+        <div class="tbl-wrap"><table><thead><tr><th></th><th class="num">#</th><th>日期</th><th>渠道</th><th>账号</th><th>名称</th><th class="num">原币</th><th class="num">折算 CNY</th><th>口径</th></tr></thead><tbody id="ov-tbody"></tbody></table></div>
+      </div>
+    </section>
+
+    <!-- 明细 -->
+    <section class="view" id="view-records">
+      <div class="panel">
+        <div class="phead"><h2>明细记录</h2><span class="hint" id="rec-hint"></span>
+          <div class="tools">
+            <button class="tile-btn" id="btn-density">密度：舒适</button>
+            <button class="tile-btn" onclick="CH.toast('已导出当前筛选 CSV（演示）', {dark:true})">导出 CSV</button>
+          </div>
+        </div>
+        <div class="tbl-tools">
+          <input id="rec-search" placeholder="过滤名称 / 账号 / 供应商… ( / 聚焦)">
+          <span class="hint" style="font-size:11px;color:var(--faint)">点击表头可排序</span>
+        </div>
+        <div class="tbl-wrap"><table><thead><tr>
+          <th><input type="checkbox" id="check-all"></th><th class="num">#</th>
+          <th data-sort="date">日期</th><th data-sort="channel">渠道</th><th data-sort="account">账号</th><th>Key</th><th>业务类型</th>
+          <th data-sort="name">名称</th><th class="num" data-sort="amount">原币</th><th class="num" data-sort="base">折算 CNY</th><th>口径</th>
+        </tr></thead><tbody id="rec-tbody"></tbody></table></div>
+      </div>
+    </section>
+
+    <!-- 对账与异常 -->
+    <section class="view" id="view-reconcile">
+      <div class="grid-main">
+        <div class="panel">
+          <div class="phead"><h2>对账结果</h2><span class="hint">同粒度 total vs detail</span></div>
+          <div class="tbl-wrap"><table><thead><tr><th>账号</th><th>周期</th><th>粒度</th><th class="num">合计</th><th class="num">明细</th><th class="num">差额</th><th>状态</th></tr></thead><tbody id="recon-tbody"></tbody></table></div>
+        </div>
+        <div class="panel">
+          <div class="phead"><h2>异常检测</h2><span class="hint">5 条</span></div>
+          <div class="pbody"><div class="feed" id="anomaly-feed"></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 通用占位 -->
+    <section class="view" id="view-generic">
+      <div class="panel placeholder-panel">
+        <h3 id="generic-title">模块</h3>
+        <p>此页面在最终实现中保留完整能力；演示版展示该模块的紧凑终端风格列表。</p>
+        <div class="tbl-wrap"><table><thead><tr id="generic-head"></tr></thead><tbody id="generic-body"></tbody></table></div>
+      </div>
+    </section>
+
+    <!-- 设置 -->
+    <section class="view" id="view-settings">
+      <div class="panel placeholder-panel">
+        <h3>系统设置</h3>
+        <p>采集与存储 · 账号（config_schema 自动渲染） · 财务目标 · 业务出口 · 安全。终端风格下用左右分栏 + 保存栏固定在页头。</p>
+        <div style="display:grid;grid-template-columns:200px 1fr;gap:16px">
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <button class="tile-btn active" style="text-align:left">采集与存储</button>
+            <button class="tile-btn" style="text-align:left" onclick="CH.toast('账号设置（演示）',{dark:true})">账号</button>
+            <button class="tile-btn" style="text-align:left" onclick="CH.toast('财务目标设置（演示）',{dark:true})">财务目标</button>
+            <button class="tile-btn" style="text-align:left" onclick="CH.toast('业务出口设置（演示）',{dark:true})">业务出口</button>
+            <button class="tile-btn" style="text-align:left" onclick="CH.toast('安全设置（演示）',{dark:true})">安全</button>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;max-width:720px">
+            <label style="font-size:11px;color:var(--faint);display:flex;flex-direction:column;gap:4px">默认地域 region<input style="background:#0e141c;border:1px solid var(--line);border-radius:5px;padding:7px 9px;color:var(--text)" value="cn-beijing"></label>
+            <label style="font-size:11px;color:var(--faint);display:flex;flex-direction:column;gap:4px">默认采集粒度<select style="background:#0e141c;border:1px solid var(--line);border-radius:5px;padding:7px 9px;color:var(--text)"><option>按天 DAY</option><option>按月 MONTH</option></select></label>
+            <label style="font-size:11px;color:var(--faint);display:flex;flex-direction:column;gap:4px">数据库路径 db_path<input style="background:#0e141c;border:1px solid var(--line);border-radius:5px;padding:7px 9px;color:var(--text)" value="data/costhub.db"></label>
+            <label style="font-size:11px;color:var(--faint);display:flex;flex-direction:column;gap:4px">监听地址 server.host<input style="background:#0e141c;border:1px solid var(--line);border-radius:5px;padding:7px 9px;color:var(--text)" value="127.0.0.1"></label>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- 批量操作条 -->
+<div class="batch-bar" id="batch-bar">
+  <span>已选 <b id="batch-count">0</b> 行</span>
+  <button class="t-btn" onclick="CH.toast('推送选中行到业务出口（演示）',{dark:true}); clearSelection();">推送到出口</button>
+  <button class="t-btn" onclick="CH.toast('导出选中行 CSV（演示）',{dark:true}); clearSelection();">导出选中</button>
+  <button class="t-btn" onclick="clearSelection()">清除</button>
+</div>
+
+<!-- 命令面板 -->
+<div class="cmd-mask" id="cmd-mask">
+  <div class="cmd-box">
+    <input class="cmd-input" id="cmd-input" placeholder="输入命令或搜索页面…（例如 采集 / 粒度 / 导出）" autocomplete="off">
+    <ul class="cmd-list" id="cmd-list"></ul>
+    <div class="cmd-foot"><span><span class="kbd">↑↓</span> 选择</span><span><span class="kbd">Enter</span> 执行</span><span><span class="kbd">Esc</span> 关闭</span></div>
+  </div>
+</div>
+
+<script src="assets/mock.js"></script>
+<script>
+(function () {
+  var D = CH.DATA;
+  var state = { view: 'overview', compare: false, density: 'comfortable', search: '', sortKey: 'date', sortDir: -1, selected: {} };
+  var selected = {};
+  function $(id) { return document.getElementById(id); }
+  function granTag(rec) {
+    if (rec.recordType === 'total') return '<span class="tag total">' + rec.granularity + ' total</span>';
+    return '<span class="tag ' + (rec.granularity === 'MONTH' ? 'total' : 'day') + '">' + rec.granularity + '</span>';
+  }
+  function renderTrend() {
+    var series = [{ values: D.trend, color: '#35d0a8' }];
+    if (state.compare) series.push({ values: D.trendCompare, color: '#58a6ff', dashed: true, area: false, dotR: 0 });
+    CH.lineChart($('chart-trend'), series, { labels: D.trendLabels, height: 226, gridColor: 'rgba(120,145,175,.16)', labelColor: '#6b7788', dotFill: '#161b22', areaOpacity: 0.2 });
+  }
+  function renderFeed() {
+    var items = [
+      { dot: '', time: '10:20:33', text: '<b>aliyun_bailian / prod</b> 采集完成，新增 100 更新 18（1 条告警）' },
+      { dot: 'amber', time: '10:20:30', text: '异常 <b>spike</b>：OpenAI 单笔 500.00 超过中位数 5 倍' },
+      { dot: 'blue', time: '10:24:03', text: '投递 <b>演示个人账本</b> 成功 128 条（personal）' },
+      { dot: 'blue', time: '10:23:41', text: '投递 <b>企业总账</b> 成功 120 条，跳过 8 条' },
+      { dot: 'red', time: '18:02:55', text: '投递 <b>演示个人账本</b> 失败：连接超时，已记为 failed 可重试' },
+      { dot: 'amber', time: '09:58:02', text: '对账 <b>mismatch</b>：demo-a 12-01 合计 50 vs 明细 30' },
+      { dot: '', time: '09:58:01', text: '<b>openai / demo-a</b> 采集完成，新增 40 更新 8' }
+    ];
+    $('feed').innerHTML = items.map(function (it) {
+      return '<div class="feed-item"><span class="feed-dot ' + it.dot + '"></span><div><div class="ft">' + it.time + '</div><div class="fm">' + it.text + '</div></div></div>';
+    }).join('');
+  }
+  function filtered() {
+    var rows = D.records.filter(function (r) {
+      if (!state.search) return true;
+      var q = state.search.toLowerCase();
+      return (r.name + r.account + r.vendorName + r.channel + r.biz).toLowerCase().indexOf(q) >= 0;
+    });
+    var key = state.sortKey;
+    rows = rows.slice().sort(function (a, b) {
+      var av = a[key], bv = b[key];
+      if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * state.sortDir;
+      return String(av).localeCompare(String(bv)) * state.sortDir;
+    });
+    return rows;
+  }
+  function rowHtml(r, idx, compactSelect) {
+    var id = D.records.indexOf(r);
+    var checked = selected[id] ? ' checked' : '';
+    return '<tr class="' + (selected[id] ? 'selected' : '') + '" data-id="' + id + '">' +
+      (compactSelect ? '' : '<td><input type="checkbox" class="row-check" data-id="' + id + '"' + checked + '></td>') +
+      '<td class="rownum">' + String(idx + 1).padStart(2, '0') + '</td>' +
+      '<td>' + r.date + '</td><td>' + CH.esc(r.channel) + '</td><td>' + CH.esc(r.account) + '</td>' +
+      (compactSelect ? '' : '<td>' + CH.esc(r.key) + '</td><td>' + CH.esc(r.biz) + '</td>') +
+      '<td>' + CH.esc(r.name) + '</td><td class="num">' + CH.money(r.amount, r.currency) + '</td><td class="num">' + CH.money(r.base) + '</td><td>' + granTag(r) + '</td></tr>';
+  }
+  function renderRecords() {
+    var rows = filtered();
+    $('rec-tbody').innerHTML = rows.map(function (r, i) { return rowHtml(r, i, false); }).join('');
+    $('rec-hint').textContent = rows.length + ' 条 · DAY/MONTH 成套展示';
+    var ovRows = D.records.filter(function (r) { return r.recordType === 'detail' && r.granularity === 'DAY'; }).slice(0, 6);
+    $('ov-tbody').innerHTML = ovRows.map(function (r, i) { return rowHtml(r, i, true); }).join('');
+    $('ov-count').textContent = '默认只统计 DAY detail';
+    updateBatchBar();
+  }
+  function updateBatchBar() {
+    var n = Object.keys(selected).filter(function (k) { return selected[k]; }).length;
+    $('batch-count').textContent = n;
+    $('batch-bar').classList.toggle('show', n > 0);
+  }
+  function clearSelection() { selected = {}; renderRecords(); }
+  window.clearSelection = clearSelection;
+
+  // 视图切换
+  window.switchB = function (view, title) {
+    state.view = view;
+    document.querySelectorAll('.view').forEach(function (v) { v.classList.remove('active'); });
+    var map = { overview: 'view-overview', records: 'view-records', reconcile: 'view-reconcile', generic: 'view-generic', settings: 'view-settings' };
+    var el = $(map[view] || 'view-overview');
+    if (el) el.classList.add('active');
+    document.querySelectorAll('.snav').forEach(function (b) {
+      var t = b.dataset.title || '';
+      var same = b.dataset.view === view && (view !== 'generic' || t === title);
+      var sameRec = (b.dataset.view === 'reconcile' && view === 'reconcile' && (b.textContent.indexOf('对账') >= 0));
+      b.classList.toggle('active', view === 'generic' ? same : (b.dataset.view === view && (view !== 'reconcile' || sameRec)));
+    });
+    if (view === 'generic') renderGeneric(title || '模块');
+    if (view === 'records') setTimeout(function () { var i = $('rec-search'); if (i) i.focus(); }, 30);
+  };
+  function renderGeneric(title) {
+    $('generic-title').textContent = title;
+    var head = $('generic-head'), body = $('generic-body');
+    if (title === '财务目标') {
+      head.innerHTML = '<th>目标</th><th>出口</th><th>范围</th><th>最近投递</th><th>状态</th>';
+      body.innerHTML = D.targets.map(function (t) { return '<tr><td>' + CH.esc(t.name) + '</td><td>' + t.integration + '</td><td>' + t.scope.join(' · ') + '</td><td>' + t.last + '</td><td><span class="tag ok">' + t.status + '</span></td></tr>'; }).join('');
+    } else if (title === '投递记录') {
+      head.innerHTML = '<th>目标</th><th>出口</th><th>状态</th><th class="num">投递</th><th class="num">跳过</th><th>时间</th>';
+      body.innerHTML = D.deliveries.map(function (d) { return '<tr><td>' + CH.esc(d.target) + '</td><td>' + d.integration + '</td><td><span class="tag ' + (d.status === 'ok' ? 'ok' : 'bad') + '">' + d.status + '</span></td><td class="num">' + d.count + '</td><td class="num">' + d.skipped + '</td><td>' + d.time + '</td></tr>'; }).join('');
+    } else if (title === '账单归档') {
+      head.innerHTML = '<th>来源</th><th>账号</th><th>周期</th><th>类型</th><th class="num">条数</th><th>SHA256</th>';
+      body.innerHTML = [['aliyun_bailian', 'prod', '2026-12-01', 'raw', 120, '9f2c…a1'], ['aliyun_bailian', 'prod', '2026-12-01', 'normalized', 118, '7be1…c4'], ['openai', 'prod', '2026-12-10', 'raw', 48, '3ad9…e2']].map(function (r) { return '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td><td>' + r[2] + '</td><td><span class="tag ' + (r[3] === 'raw' ? 'day' : 'ok') + '">' + r[3] + '</span></td><td class="num">' + r[4] + '</td><td>' + r[5] + '</td></tr>'; }).join('');
+    } else {
+      head.innerHTML = '<th>插件</th><th>类型</th><th>版本</th><th>状态</th>';
+      body.innerHTML = [['weather_cost', 'connector', '1.0.0', 'ok'], ['sample_finance_sink', 'integration', '1.0.0', 'ok']].map(function (r) { return '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td><td>' + r[2] + '</td><td><span class="tag ok">' + r[3] + '</span></td></tr>'; }).join('');
+    }
+  }
+  // 事件
+  document.querySelectorAll('.snav').forEach(function (b) {
+    b.addEventListener('click', function () { switchB(b.dataset.view, b.dataset.title || b.textContent.trim()); });
+  });
+  $('btn-to-records').addEventListener('click', function () { switchB('records'); });
+  $('rec-tbody').addEventListener('change', function (e) {
+    if (e.target.classList.contains('row-check')) {
+      selected[Number(e.target.dataset.id)] = e.target.checked;
+      e.target.closest('tr').classList.toggle('selected', e.target.checked);
+      updateBatchBar();
+    }
+  });
+  $('rec-search').addEventListener('input', function () { state.search = this.value.trim(); renderRecords(); });
+  $('rec-tbody').addEventListener('click', function () {});
+  document.querySelectorAll('#view-records thead th[data-sort]').forEach(function (th) {
+    th.addEventListener('click', function () {
+      var key = th.dataset.sort;
+      if (state.sortKey === key) state.sortDir *= -1; else { state.sortKey = key; state.sortDir = key === 'date' ? -1 : 1; }
+      renderRecords();
+      CH.toast('按「' + th.textContent.trim() + '」' + (state.sortDir > 0 ? '升序' : '降序') + '排序', { dark: true });
+    });
+  });
+  $('btn-density').addEventListener('click', function () {
+    state.density = state.density === 'comfortable' ? 'compact' : 'comfortable';
+    document.body.classList.toggle('compact', state.density === 'compact');
+    this.textContent = '密度：' + (state.density === 'compact' ? '紧凑' : '舒适');
+  });
+  $('btn-compare').addEventListener('click', function () {
+    state.compare = !state.compare;
+    this.classList.toggle('active', state.compare);
+    renderTrend();
+  });
+  $('btn-log').addEventListener('click', function () { this.classList.toggle('active'); CH.toast('对数轴已切换（演示）', { dark: true }); });
+  $('btn-collect').addEventListener('click', function () {
+    var b = this; b.disabled = true; b.textContent = '采集中…';
+    setTimeout(function () {
+      b.disabled = false; b.textContent = '⚡ 采集';
+      $('last-collect').textContent = new Date().toTimeString().slice(0, 8);
+      CH.toast('采集完成：新增 100 / 更新 18 / 跳过 2（演示）', { dark: true });
+    }, 1100);
+  });
+  $('btn-refresh').addEventListener('click', function () { CH.toast('已刷新（演示）', { dark: true }); });
+
+  // ===== 命令面板 =====
+  var commands = [
+    { label: '总览', icon: '▦', hint: 'go', run: function () { switchB('overview'); } },
+    { label: '明细记录', icon: '≡', hint: 'go', run: function () { switchB('records'); } },
+    { label: '对账与异常', icon: '⚖', hint: 'go', run: function () { switchB('reconcile'); } },
+    { label: '账单归档', icon: '▣', hint: 'go', run: function () { switchB('generic', '账单归档'); } },
+    { label: '财务目标', icon: '◎', hint: 'go', run: function () { switchB('generic', '财务目标'); } },
+    { label: '投递记录', icon: '⇪', hint: 'go', run: function () { switchB('generic', '投递记录'); } },
+    { label: '插件市场', icon: '◧', hint: 'go', run: function () { switchB('generic', '插件市场'); } },
+    { label: '系统设置', icon: '⚙', hint: 'go', run: function () { switchB('settings'); } },
+    { label: '立即采集', icon: '⚡', hint: 'action', run: function () { $('btn-collect').click(); } },
+    { label: '切换粒度 DAY', icon: '◐', hint: 'set', run: function () { $('top-gran').value = 'DAY'; CH.toast('粒度切换为 DAY', { dark: true }); } },
+    { label: '切换粒度 MONTH', icon: '◑', hint: 'set', run: function () { $('top-gran').value = 'MONTH'; CH.toast('粒度切换为 MONTH', { dark: true }); } },
+    { label: '导出 CSV', icon: '⇩', hint: 'action', run: function () { CH.toast('已导出 CSV（演示）', { dark: true }); } },
+    { label: '刷新数据', icon: '↻', hint: 'action', run: function () { $('btn-refresh').click(); } }
+  ];
+  var cmdIndex = 0;
+  function renderCmdList(filter) {
+    var f = (filter || '').trim().toLowerCase();
+    var list = commands.filter(function (c) { return !f || c.label.toLowerCase().indexOf(f) >= 0 || c.hint.indexOf(f) >= 0; });
+    cmdIndex = Math.max(0, Math.min(cmdIndex, list.length - 1));
+    $('cmd-list').innerHTML = list.map(function (c, i) {
+      return '<li data-i="' + i + '" class="' + (i === cmdIndex ? 'active' : '') + '"><span class="ci">' + c.icon + '</span><span>' + CH.esc(c.label) + '</span><span class="ck">' + c.hint + '</span></li>';
+    }).join('');
+    return list;
+  }
+  var currentCmdList = commands;
+  function openCmd() {
+    $('cmd-mask').classList.add('show');
+    $('cmd-input').value = '';
+    cmdIndex = 0;
+    currentCmdList = renderCmdList('');
+    setTimeout(function () { $('cmd-input').focus(); }, 20);
+  }
+  function closeCmd() { $('cmd-mask').classList.remove('show'); }
+  function runCmd(cmd) { closeCmd(); if (cmd) cmd.run(); }
+  $('btn-cmd').addEventListener('click', openCmd);
+  $('cmd-mask').addEventListener('click', function (e) { if (e.target === this) closeCmd(); });
+  $('cmd-input').addEventListener('input', function () { cmdIndex = 0; currentCmdList = renderCmdList(this.value); });
+  $('cmd-list').addEventListener('click', function (e) {
+    var li = e.target.closest('li'); if (!li) return;
+    runCmd(currentCmdList[Number(li.dataset.i)]);
+  });
+  document.addEventListener('keydown', function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openCmd(); return; }
+    if (e.key === 'Escape') { closeCmd(); return; }
+    if ($('cmd-mask').classList.contains('show')) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); cmdIndex = Math.min(cmdIndex + 1, currentCmdList.length - 1); currentCmdList = renderCmdList($('cmd-input').value); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); cmdIndex = Math.max(cmdIndex - 1, 0); currentCmdList = renderCmdList($('cmd-input').value); }
+      else if (e.key === 'Enter') { e.preventDefault(); runCmd(currentCmdList[cmdIndex]); }
+      return;
+    }
+    if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
+      e.preventDefault(); if (state.view !== 'records') switchB('records'); setTimeout(function () { $('rec-search').focus(); }, 40);
+    }
+  });
+
+  // 对账 & 异常
+  var recMap = { ok: ['ok', '✓ ok'], mismatch: ['bad', '✗ mismatch'], missing_total: ['warn', '? missing_total'] };
+  $('recon-tbody').innerHTML = D.reconcile.map(function (r) {
+    var m = recMap[r.status] || ['ok', r.status];
+    return '<tr><td>' + r.account + '</td><td>' + r.period + '</td><td>' + r.granularity + '</td><td class="num">' + CH.money(r.total) + '</td><td class="num">' + CH.money(r.detail) + '</td><td class="num">' + CH.money(r.diff) + '</td><td><span class="tag ' + m[0] + '">' + m[1] + '</span></td></tr>';
+  }).join('');
+  $('anomaly-feed').innerHTML = D.anomalies.map(function (a) {
+    return '<div class="feed-item"><span class="feed-dot ' + (a.severity === 'warning' ? 'amber' : 'blue') + '"></span><div><div class="ft">' + a.period + ' · ' + a.kind + '</div><div class="fm">' + CH.esc(a.message) + '</div></div></div>';
+  }).join('');
+
+  renderTrend(); renderFeed(); renderRecords();
+})();
+</script>
+</body>
+</html>

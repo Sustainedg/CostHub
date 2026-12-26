@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方案 D · 口径健康仪表盘 — CostHub</title>
+<style>
+  :root {
+    --bg: #f3f7fb; --card: #ffffff; --line: #e1e8f2; --line-2: #edf2f9; --text: #14213d; --soft: #56667f; --faint: #8a99b0;
+    --navy: #1f3a8a; --navy-soft: #e8eefc; --cyan: #0e7490; --ok: #0f766e; --ok-soft: #e3f5f1; --amber: #b45309; --amber-soft: #fdf3e2; --red: #dc2626; --red-soft: #fdecec;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  button, input, select { font: inherit; color: inherit; }
+  .topbar { background: #fff; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 30; }
+  .topbar-inner { max-width: 1400px; margin: 0 auto; padding: 12px 24px; display: flex; align-items: center; gap: 16px; }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 16px; color: var(--navy); white-space: nowrap; }
+  .brand .mark { width: 28px; height: 28px; border-radius: 8px; background: var(--navy); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; }
+  .topnav { display: flex; gap: 2px; margin-left: 14px; }
+  .topnav button { border: 0; background: transparent; padding: 7px 12px; border-radius: 8px; font-size: 13px; color: var(--soft); cursor: pointer; position: relative; }
+  .topnav button:hover { background: #f2f6fc; color: var(--text); }
+  .topnav button.active { color: var(--navy); font-weight: 600; background: var(--navy-soft); }
+  .topnav .cnt { font-size: 10.5px; background: var(--amber-soft); color: var(--amber); padding: 0 5px; border-radius: 999px; margin-left: 4px; font-weight: 600; }
+  .spacer { flex: 1; }
+  .btn { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 6px 11px; font-size: 12px; cursor: pointer; color: var(--text); }
+  .btn:hover { border-color: #c1cfe4; background: #fafcff; }
+  .btn.primary { background: var(--navy); border-color: var(--navy); color: #fff; font-weight: 600; }
+  .btn.primary:hover { background: #172f73; }
+  .btn.sm { padding: 4px 9px; font-size: 11.5px; }
+  .user { width: 30px; height: 30px; border-radius: 50%; background: var(--navy-soft); color: var(--navy); display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 11.5px; }
+
+  /* 口径状态条 */
+  .statusbar { background: #fff; border-bottom: 1px solid var(--line); }
+  .statusbar-inner { max-width: 1400px; margin: 0 auto; padding: 9px 24px; display: flex; align-items: center; gap: 18px; flex-wrap: wrap; font-size: 12px; }
+  .sb-item { display: inline-flex; align-items: center; gap: 6px; color: var(--soft); }
+  .sb-item b { color: var(--text); font-weight: 600; }
+  .sb-item code { font-family: Consolas, monospace; font-size: 11.5px; background: #f1f5fb; padding: 2px 6px; border-radius: 5px; color: var(--navy); }
+  .sb-sep { width: 1px; height: 16px; background: var(--line); }
+  .health-badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-weight: 600; font-size: 12px; }
+  .health-badge.ok { background: var(--ok-soft); color: var(--ok); }
+  .health-badge.warn { background: var(--amber-soft); color: var(--amber); }
+  .health-badge.bad { background: var(--red-soft); color: var(--red); }
+  .seg { display: inline-flex; background: #eef3fa; border-radius: 8px; padding: 2px; }
+  .seg button { border: 0; background: transparent; padding: 3px 9px; font-size: 11.5px; border-radius: 6px; cursor: pointer; color: var(--soft); }
+  .seg button.active { background: #fff; color: var(--navy); font-weight: 600; box-shadow: 0 1px 3px rgba(20,40,90,.12); }
+  body.fallback .statusbar { background: #fffaf0; border-bottom-color: #f0d9b5; }
+  body.fallback .statusbar-inner { color: #8a5a10; }
+  body.fallback .sb-item { color: #8a5a10; }
+  body.fallback .sb-item b, body.fallback .sb-item code { color: #8a5a10; }
+  .fallback-note { display: none; width: 100%; font-size: 11.5px; color: #8a5a10; padding-top: 2px; }
+  body.fallback .fallback-note { display: block; }
+
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 20px 24px 48px; display: flex; flex-direction: column; gap: 16px; }
+  .view { display: none; flex-direction: column; gap: 16px; }
+  .view.active { display: flex; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .kpi { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 15px 17px; }
+  .kpi .lab { font-size: 12px; color: var(--soft); display: flex; align-items: center; gap: 6px; }
+  .kpi .val { font-size: 25px; font-weight: 700; margin: 8px 0 6px; font-variant-numeric: tabular-nums; color: var(--text); letter-spacing: -.4px; }
+  .kpi .meta { font-size: 11px; color: var(--faint); line-height: 1.6; }
+  .kpi .meta code { font-family: Consolas, monospace; background: #f1f5fb; padding: 1px 4px; border-radius: 4px; color: var(--navy); }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+  .phead { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line-2); flex-wrap: wrap; }
+  .phead h2 { margin: 0; font-size: 13.5px; }
+  .phead .hint { font-size: 11.5px; color: var(--faint); }
+  .pbody { padding: 12px 16px 16px; }
+  .grid-2 { display: grid; grid-template-columns: 1.5fr 1fr; gap: 14px; }
+  .callout { background: var(--navy-soft); border: 1px solid #cfdcf8; border-radius: var(--radius); padding: 12px 16px; font-size: 12px; color: #2a427e; line-height: 1.8; }
+  .callout b { color: var(--navy); }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .pill.ok { background: var(--ok-soft); color: var(--ok); }
+  .pill.warn { background: var(--amber-soft); color: var(--amber); }
+  .pill.bad { background: var(--red-soft); color: var(--red); }
+  .pill.info { background: var(--navy-soft); color: var(--navy); }
+  .pill.gray { background: #eef2f8; color: var(--soft); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; padding: 9px 12px; font-size: 11px; color: var(--faint); font-weight: 600; border-bottom: 1px solid var(--line); background: #f9fbfe; white-space: nowrap; }
+  td { padding: 9px 12px; border-bottom: 1px solid var(--line-2); white-space: nowrap; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; font-family: Consolas, monospace; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover td { background: #f8fbff; }
+  .table-wrap { overflow: auto; }
+  .chipbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--soft); }
+  .chip { display: inline-flex; align-items: center; gap: 6px; background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: 11.5px; }
+  .chip button { border: 0; background: none; cursor: pointer; color: var(--faint); padding: 0; }
+  .chip button:hover { color: var(--red); }
+  .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 16px; border-bottom: 1px solid var(--line-2); }
+  .toolbar input, .toolbar select { border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; font-size: 12px; outline: none; background: #fff; }
+  .flags { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+  .flag { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: var(--amber-soft); color: var(--amber); font-family: Consolas, monospace; }
+  .detail-row td { background: #f8fafd; white-space: normal; padding: 12px 16px; }
+  .detail-grid { display: grid; grid-template-columns: 260px 1fr; gap: 16px; }
+  .kv { display: grid; grid-template-columns: 86px 1fr; gap: 5px 10px; font-size: 12px; margin: 0; }
+  .kv dt { color: var(--faint); margin: 0; }
+  .kv dd { margin: 0; word-break: break-all; }
+  .raw { background: #101a2e; color: #c9d7ee; border-radius: 8px; padding: 10px 12px; font: 11.5px/1.6 Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
+  .anomaly-item { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; overflow: hidden; }
+  .anomaly-item summary { padding: 10px 13px; cursor: pointer; display: flex; align-items: center; gap: 10px; list-style: none; font-size: 12.5px; }
+  .anomaly-item summary::-webkit-details-marker { display: none; }
+  .anomaly-item[open] summary { background: #f9fbfe; border-bottom: 1px solid var(--line-2); }
+  .anomaly-body { padding: 10px 14px; font-size: 12px; color: var(--soft); line-height: 1.7; }
+  .anomaly-body code { font-family: Consolas, monospace; font-size: 11.5px; background: #f1f5fb; padding: 1px 5px; border-radius: 4px; }
+  .export-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .export-card { border: 1px solid var(--line); border-radius: 10px; padding: 16px; background: #fff; }
+  .export-card h3 { margin: 0 0 6px; font-size: 13.5px; color: var(--navy); }
+  .export-card p { margin: 0 0 12px; font-size: 12px; color: var(--soft); line-height: 1.7; }
+  @media (max-width: 1100px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } .grid-2, .export-cards { grid-template-columns: 1fr; } }
+  @media (max-width: 760px) { .topnav { display: none; } .wrap { padding: 14px; } .statusbar-inner, .topbar-inner { padding: 10px 14px; } .detail-grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand"><span class="mark">◈</span>CostHub 数据治理</div>
+    <nav class="topnav" id="topnav">
+      <button class="active" data-view="overview">总览</button>
+      <button data-view="reconcile">对账与异常<span class="cnt">3</span></button>
+      <button data-view="records">明细（口径查看）</button>
+      <button data-view="export">导出与推送</button>
+    </nav>
+    <div class="spacer"></div>
+    <span class="btn sm" style="cursor:default">最后采集 10:20:33</span>
+    <button class="btn primary" id="btn-collect">立即采集</button>
+    <span class="user">AD</span>
+  </div>
+</header>
+
+<!-- 口径状态条 -->
+<div class="statusbar">
+  <div class="statusbar-inner">
+    <span class="sb-item">请求粒度
+      <span class="seg" id="gran-seg"><button class="active" data-gran="DAY">DAY</button><button data-gran="MONTH">MONTH</button></span>
+    </span>
+    <span class="sb-sep"></span>
+    <span class="sb-item">实际统计 <code id="sb-actual">DAY</code></span>
+    <span class="sb-item">记录类型 <code id="sb-rtype">detail</code></span>
+    <span class="sb-item">返回记录 <b id="sb-count">128</b> 条</span>
+    <span class="sb-item">回退 <b id="sb-fallback">无</b></span>
+    <span class="sb-sep"></span>
+    <span class="health-badge warn" id="health-badge">● 健康分 84 · 需关注</span>
+    <div class="spacer"></div>
+    <button class="btn sm" id="btn-simulate-fallback">模拟粒度回退</button>
+    <div class="fallback-note">⚠ 检测到粒度回退：请求 DAY 但库中只有 MONTH 数据（标签 <code>MONTH-&gt;DAY</code>），已按 MONTH 粒度统计，请确认口径是否符合预期。</div>
+  </div>
+</div>
+
+<div class="wrap">
+  <!-- ============ 总览 ============ -->
+  <section class="view active" id="view-overview">
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="lab">总消费（含税） <span class="pill info">detail · DAY</span></div>
+        <div class="val">¥12,345.67</div>
+        <div class="meta">基准币 CNY · <code>granularity_rows=DAY</code> · 共 <code>128</code> 条明细参与统计</div>
+      </div>
+      <div class="kpi">
+        <div class="lab">不含税金额</div>
+        <div class="val">¥11,220.12</div>
+        <div class="meta">税额与税前额按同一汇率 <code>exchange_rate</code> 折算</div>
+      </div>
+      <div class="kpi">
+        <div class="lab">税额</div>
+        <div class="val">¥1,125.55</div>
+        <div class="meta">SUM(tax_amount × exchange_rate)，缺失值不按 0 静默处理</div>
+      </div>
+      <div class="kpi">
+        <div class="lab">记录数</div>
+        <div class="val">128</div>
+        <div class="meta">detail <code>118</code> 条 · total <code>10</code> 条（仅用于对账，不计入消费）</div>
+      </div>
+    </div>
+    <div class="callout">
+      <b>口径说明</b>：当前按「<b id="callout-gran">DAY</b>」粒度统计，仅汇总 <code>record_type='detail'</code> 的明细行；<code>total</code> 合计行只用于对账，绝不与明细相加。DAY 与 MONTH 是两套独立数据，不会混算；若目标粒度无数据会自动回退并在状态条以琥珀色标出。
+    </div>
+    <div class="grid-2">
+      <div class="panel">
+        <div class="phead"><h2>消费趋势</h2><span class="hint" id="trend-hint">DAY · detail · 基准币 CNY</span></div>
+        <div class="pbody" id="chart-trend"></div>
+      </div>
+      <div class="panel">
+        <div class="phead"><h2>供应商占比</h2><span class="hint">click 下钻明细</span></div>
+        <div class="pbody">
+          <div id="chart-donut" style="max-width:220px;margin:0 auto"></div>
+          <div id="donut-legend" style="margin-top:8px"></div>
+        </div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="phead"><h2>数据健康概览</h2><span class="hint">由对账结果与异常自动汇总</span></div>
+      <div class="pbody" style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px" id="health-cards"></div>
+    </div>
+  </section>
+
+  <!-- ============ 对账与异常 ============ -->
+  <section class="view" id="view-reconcile">
+    <div class="panel">
+      <div class="phead"><h2>对账结果</h2><span class="hint">同一周期内 total 合计行 vs detail 明细行 · 点击不一致行定位明细</span></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>账号</th><th>周期</th><th>粒度</th><th class="num">合计 total</th><th class="num">明细 detail</th><th class="num">差额</th><th>对账状态</th></tr></thead>
+        <tbody id="recon-tbody"></tbody>
+      </table></div>
+    </div>
+    <div class="panel">
+      <div class="phead"><h2>异常检测 <span class="pill warn" style="margin-left:4px">5 条</span></h2><span class="hint">按类型分组，可展开查看 payload</span></div>
+      <div class="pbody" id="anomaly-list"></div>
+    </div>
+  </section>
+
+  <!-- ============ 明细 ============ -->
+  <section class="view" id="view-records">
+    <div class="chipbar" id="rec-chips">
+      <span class="chip">统计口径 <b id="chip-gran">DAY</b></span>
+      <span class="chip">记录类型 <b id="chip-rtype">detail</b></span>
+      <span class="chip" id="chip-vendor-wrap" hidden>供应商 <b id="chip-vendor"></b><button id="chip-vendor-x">×</button></span>
+      <span class="chip" id="chip-account-wrap" hidden>账号 <b id="chip-account"></b><button id="chip-account-x">×</button></span>
+      <span id="rec-count" style="margin-left:auto;color:var(--faint);font-size:12px"></span>
+    </div>
+    <div class="panel">
+      <div class="toolbar">
+        <span style="font-size:12px;color:var(--soft)">记录类型</span>
+        <span class="seg" id="rtype-seg">
+          <button data-rtype="detail" class="active">detail</button>
+          <button data-rtype="total">total</button>
+          <button data-rtype="all">全部</button>
+        </span>
+        <span style="font-size:12px;color:var(--soft)">粒度</span>
+        <span class="seg" id="gran-filter-seg">
+          <button data-gran="" class="active">全部</button>
+          <button data-gran="DAY">DAY</button>
+          <button data-gran="MONTH">MONTH</button>
+        </span>
+        <input id="rec-search" placeholder="搜索名称 / 账号 / 供应商…">
+        <div class="spacer" style="flex:1"></div>
+        <button class="btn sm" id="btn-expand-hint">点击行展开 raw / flags</button>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>日期</th><th>供应商</th><th>账号</th><th>名称</th><th class="num">原币金额</th><th class="num">折算 CNY</th><th>粒度</th><th>记录类型</th><th>flags</th></tr></thead>
+        <tbody id="records-tbody"></tbody>
+      </table></div>
+      <div id="records-empty" style="display:none;padding:34px;text-align:center;color:var(--faint);font-size:13px">当前口径下没有匹配的记录（detail / total / 粒度严格隔离）</div>
+    </div>
+  </section>
+
+  <!-- ============ 导出与推送 ============ -->
+  <section class="view" id="view-export">
+    <div class="export-cards">
+      <div class="export-card">
+        <h3>导出数据健康报告</h3>
+        <p>前端汇总当前对账/异常/summary 数据，生成 Markdown 报告并下载（无需后端新接口）。</p>
+        <button class="btn primary" id="btn-health-report">生成并下载 Markdown 报告</button>
+      </div>
+      <div class="export-card">
+        <h3>导出明细 CSV</h3>
+        <p>只导出当前筛选条件与粒度（DAY / MONTH 严格过滤，默认 detail）。</p>
+        <button class="btn" id="btn-export-csv">导出当前筛选 CSV</button>
+      </div>
+      <div class="export-card">
+        <h3>推送到业务出口</h3>
+        <p>预览当前筛选将推送的记录数，dry-run 不落产物；重试复用幂等键不重复入账。</p>
+        <button class="btn" id="btn-dryrun">dry-run 预览</button>
+        <button class="btn primary" id="btn-push" style="margin-left:6px">推送到出口</button>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="phead"><h2>当前导出 / 推送范围</h2><span class="hint">口径与上方状态条一致</span></div>
+      <div class="pbody" id="export-scope" style="font-size:12.5px;color:var(--soft);line-height:2"></div>
+    </div>
+  </section>
+</div>
+
+<script src="assets/mock.js"></script>
+<script>
+(function () {
+  var D = CH.DATA;
+  var state = { view: 'overview', gran: 'DAY', rtype: 'detail', granFilter: '', search: '', vendor: '', account: '', fallback: false };
+  function $(id) { return document.getElementById(id); }
+  // 健康分：对账 + 异常扣分
+  var mismatch = D.reconcile.filter(function (r) { return r.status === 'mismatch'; }).length;
+  var missing = D.reconcile.filter(function (r) { return r.status === 'missing_total'; }).length;
+  var warnCnt = D.anomalies.filter(function (a) { return a.severity === 'warning'; }).length;
+  var infoCnt = D.anomalies.filter(function (a) { return a.severity !== 'warning'; }).length;
+  var score = Math.max(0, 100 - mismatch * 4 - missing * 2 - warnCnt * 2 - infoCnt * 1);
+
+  function renderHealth() {
+    var cls = score >= 90 ? 'ok' : score >= 75 ? 'warn' : 'bad';
+    var label = score >= 90 ? '健康' : score >= 75 ? '需关注' : '风险';
+    var badge = $('health-badge');
+    badge.className = 'health-badge ' + cls;
+    badge.textContent = '● 健康分 ' + score + ' · ' + label;
+    $('health-cards').innerHTML =
+      '<div class="kpi"><div class="lab">对账一致</div><div class="val" style="color:var(--ok)">12</div><div class="meta">ok 状态</div></div>' +
+      '<div class="kpi"><div class="lab">对账不一致</div><div class="val" style="color:var(--amber)">' + mismatch + '</div><div class="meta">mismatch · 合计 ≠ 明细</div></div>' +
+      '<div class="kpi"><div class="lab">缺合计行</div><div class="val" style="color:var(--amber)">' + missing + '</div><div class="meta">missing_total · 无法对账</div></div>' +
+      '<div class="kpi"><div class="lab">异常记录</div><div class="val">' + D.anomalies.length + '</div><div class="meta">warning ' + warnCnt + ' · info ' + infoCnt + '</div></div>';
+  }
+  function renderOverview() {
+    CH.lineChart($('chart-trend'), [{ values: D.trend, color: '#1f3a8a' }], { labels: D.trendLabels, height: 210, areaOpacity: 0.16 });
+    CH.donut($('chart-donut'), D.vendors, { size: 200, width: 20, center: '¥12,345.67', sub: '含税总消费' });
+    $('donut-legend').innerHTML = D.vendors.map(function (v, i) {
+      return '<div data-vendor="' + v.key + '" style="display:flex;align-items:center;gap:7px;padding:4px 2px;font-size:12px;cursor:pointer"><i style="width:8px;height:8px;border-radius:2px;background:' + CH.palette[i % CH.palette.length] + ';display:inline-block"></i><span style="flex:1;color:var(--soft)">' + CH.esc(v.name) + '</span><b style="font-variant-numeric:tabular-nums">' + CH.money(v.value) + '</b><span style="color:var(--faint);width:46px;text-align:right">' + (v.value / D.kpi.total * 100).toFixed(1) + '%</span></div>';
+    }).join('');
+    renderHealth();
+  }
+  function renderReconcile() {
+    var map = { ok: ['ok', '✓ 一致'], mismatch: ['bad', '✗ 不一致'], missing_total: ['warn', '? 缺合计行'] };
+    $('recon-tbody').innerHTML = D.reconcile.map(function (r) {
+      var m = map[r.status] || ['gray', r.status];
+      return '<tr data-account="' + r.account + '" data-period="' + r.period + '" data-status="' + r.status + '"><td>' + r.account + '</td><td>' + r.period + '</td><td>' + r.granularity + '</td><td class="num">' + CH.money(r.total) + '</td><td class="num">' + CH.money(r.detail) + '</td><td class="num">' + CH.money(r.diff) + '</td><td><span class="pill ' + m[0] + '">' + m[1] + '</span></td></tr>';
+    }).join('');
+    $('anomaly-list').innerHTML = D.anomalies.map(function (a, i) {
+      return '<details class="anomaly-item"><summary><span class="pill ' + (a.severity === 'warning' ? 'warn' : 'info') + '">' + a.kind + '</span><span style="flex:1;color:var(--text)">' + CH.esc(a.message) + '</span><span class="pill gray">' + a.period + '</span></summary>' +
+        '<div class="anomaly-body"><div>严重级别：<b>' + a.severity + '</b> · 归属周期：<b>' + a.period + '</b></div><div style="margin-top:4px">payload：<code>' + CH.esc(a.payload) + '</code></div><div style="margin-top:8px"><button class="btn sm" onclick="window.__d_jumpAnomaly(\'' + a.period + '\')">定位到明细</button></div></div></details>';
+    }).join('');
+  }
+  function filteredRecords() {
+    return D.records.filter(function (r) {
+      if (state.rtype !== 'all' && r.recordType !== state.rtype) return false;
+      if (state.granFilter && r.granularity !== state.granFilter) return false;
+      if (state.vendor && r.vendor !== state.vendor) return false;
+      if (state.account && r.account !== state.account) return false;
+      if (state.search) {
+        var q = state.search.toLowerCase();
+        if ((r.name + r.account + r.vendorName + r.channel + r.biz).toLowerCase().indexOf(q) < 0) return false;
+      }
+      return true;
+    });
+  }
+  function recRow(r, idx) {
+    var id = D.records.indexOf(r);
+    var flags = r.flags.length ? r.flags.map(function (f) { return '<span class="flag">' + f + '</span>'; }).join(' ') : '<span style="color:var(--faint)">—</span>';
+    var granCls = r.granularity === 'MONTH' ? 'warn' : 'info';
+    return '<tr data-id="' + id + '"><td>' + r.date + '</td><td>' + CH.esc(r.vendorName) + '</td><td>' + CH.esc(r.account) + '</td><td>' + CH.esc(r.name) + '</td><td class="num">' + CH.money(r.amount, r.currency) + '</td><td class="num">' + CH.money(r.base) + '</td><td><span class="pill ' + granCls + '">' + r.granularity + '</span></td><td><span class="pill ' + (r.recordType === 'total' ? 'warn' : 'gray') + '">' + r.recordType + '</span></td><td><span class="flags">' + flags + '</span></td></tr>';
+  }
+  function renderRecords() {
+    var rows = filteredRecords();
+    $('records-tbody').innerHTML = rows.map(recRow).join('');
+    $('rec-count').textContent = rows.length + ' 条（演示数据共 ' + D.records.length + ' 条）';
+    $('chip-gran').textContent = state.gran;
+    $('chip-rtype').textContent = state.rtype;
+    $('chip-vendor-wrap').hidden = !state.vendor;
+    $('chip-account-wrap').hidden = !state.account;
+    if (state.vendor) $('chip-vendor').textContent = (D.vendors.find(function (v) { return v.key === state.vendor; }) || {}).name || state.vendor;
+    if (state.account) $('chip-account').textContent = state.account;
+    $('records-empty').style.display = rows.length ? 'none' : 'block';
+  }
+  function renderExportScope() {
+    $('export-scope').innerHTML =
+      '<div>统计粒度：<b>' + state.gran + '</b>（实际：<b id="scope-actual">' + (state.fallback ? 'MONTH->DAY' : state.gran) + '</b>） · 记录类型：<b>' + state.rtype + '</b> · 将导出/推送：<b>' + filteredRecords().length + '</b> 条</div>' +
+      '<div>供应商筛选：' + (state.vendor ? '<b>' + state.vendor + '</b>' : '全部') + ' · 账号筛选：' + (state.account ? '<b>' + state.account + '</b>' : '全部') + ' · 排序：按日期倒序</div>' +
+      '<div>说明：导出与推送共用同一组筛选条件与粒度硬过滤，DAY 与 MONTH 不会混合。</div>';
+  }
+  function syncStatusbar() {
+    $('sb-actual').textContent = state.fallback ? 'MONTH->DAY' : state.gran;
+    $('sb-rtype').textContent = state.rtype;
+    $('sb-fallback').textContent = state.fallback ? 'MONTH->DAY（已回退）' : '无';
+    $('callout-gran').textContent = state.gran;
+    $('chip-gran').textContent = state.gran;
+    document.body.classList.toggle('fallback', state.fallback);
+  }
+  function switchView(view) {
+    state.view = view;
+    document.querySelectorAll('.view').forEach(function (v) { v.classList.remove('active'); });
+    $('view-' + view).classList.add('active');
+    document.querySelectorAll('#topnav button').forEach(function (b) { b.classList.toggle('active', b.dataset.view === view); });
+    if (view === 'export') renderExportScope();
+  }
+  window.__d_jumpAnomaly = function (period) {
+    state.period = period; // 仅演示：定位到该周期
+    state.rtype = 'detail'; state.granFilter = '';
+    document.querySelectorAll('#rtype-seg button').forEach(function (b) { b.classList.toggle('active', b.dataset.rtype === 'detail'); });
+    document.querySelectorAll('#gran-filter-seg button').forEach(function (b) { b.classList.toggle('active', b.dataset.gran === ''); });
+    switchView('records'); renderRecords();
+    CH.toast('已定位到异常周期 ' + period + ' 的明细（演示）');
+  };
+  function download(filename, text, mime) {
+    var blob = new Blob([text], { type: mime || 'text/plain;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
+
+  renderOverview(); renderReconcile(); renderRecords(); renderHealth(); syncStatusbar();
+
+  // 顶部导航
+  $('topnav').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    switchView(b.dataset.view);
+  });
+  // 粒度切换
+  $('gran-seg').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    this.querySelectorAll('button').forEach(function (x) { x.classList.remove('active'); });
+    b.classList.add('active');
+    state.gran = b.dataset.gran; state.fallback = false;
+    syncStatusbar(); renderRecords(); CH.toast('请求粒度切换为 ' + state.gran + '（DAY/MONTH 严格隔离）');
+  });
+  $('btn-simulate-fallback').addEventListener('click', function () {
+    state.fallback = !state.fallback;
+    syncStatusbar();
+    CH.toast(state.fallback ? '模拟回退：DAY -> MONTH（状态条已用琥珀色提示）' : '已恢复：实际统计粒度 ' + state.gran);
+  });
+  // 对账行下钻
+  $('recon-tbody').addEventListener('click', function (e) {
+    var tr = e.target.closest('tr'); if (!tr) return;
+    state.account = tr.dataset.account; state.vendor = '';
+    state.rtype = tr.dataset.status === 'mismatch' ? 'all' : 'detail';
+    state.granFilter = tr.dataset.status === 'mismatch' ? '' : 'DAY';
+    document.querySelectorAll('#rtype-seg button').forEach(function (b) { b.classList.toggle('active', b.dataset.rtype === state.rtype); });
+    document.querySelectorAll('#gran-filter-seg button').forEach(function (b) { b.classList.toggle('active', b.dataset.gran === state.granFilter); });
+    switchView('records'); renderRecords();
+    CH.toast('已定位账号 ' + state.account + ' 的对账明细（演示）');
+  });
+  // 明细工具栏
+  $('rtype-seg').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    this.querySelectorAll('button').forEach(function (x) { x.classList.remove('active'); });
+    b.classList.add('active');
+    state.rtype = b.dataset.rtype; syncStatusbar(); renderRecords(); renderExportScope();
+  });
+  $('gran-filter-seg').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    this.querySelectorAll('button').forEach(function (x) { x.classList.remove('active'); });
+    b.classList.add('active');
+    state.granFilter = b.dataset.gran; renderRecords(); renderExportScope();
+  });
+  $('rec-search').addEventListener('input', function () { state.search = this.value.trim(); renderRecords(); renderExportScope(); });
+  $('chip-vendor-x').addEventListener('click', function () { state.vendor = ''; renderRecords(); renderExportScope(); });
+  $('chip-account-x').addEventListener('click', function () { state.account = ''; renderRecords(); renderExportScope(); });
+  $('donut-legend').addEventListener('click', function (e) {
+    var row = e.target.closest('[data-vendor]'); if (!row) return;
+    state.vendor = row.dataset.vendor; state.rtype = 'detail'; state.granFilter = '';
+    document.querySelectorAll('#rtype-seg button').forEach(function (b) { b.classList.toggle('active', b.dataset.rtype === 'detail'); });
+    switchView('records'); renderRecords(); renderExportScope();
+  });
+  // 行展开
+  $('records-tbody').addEventListener('click', function (e) {
+    var tr = e.target.closest('tr[data-id]'); if (!tr) return;
+    var existing = tr.nextElementSibling;
+    if (existing && existing.classList.contains('detail-row')) { existing.remove(); return; }
+    var r = D.records[Number(tr.dataset.id)];
+    var detail = document.createElement('tr');
+    detail.className = 'detail-row';
+    detail.innerHTML = '<td colspan="9"><div class="detail-grid">' +
+      '<dl class="kv"><dt>来源 source</dt><dd>' + r.channel + '</dd><dt>交易编号</dt><dd>txn-' + r.date + '-' + r.vendor + '</dd><dt>原币</dt><dd>' + CH.money(r.amount, r.currency) + '（' + r.currency + '）</dd><dt>汇率</dt><dd>7.10</dd><dt>基准币金额</dt><dd>' + CH.money(r.base) + ' CNY</dd><dt>税额</dt><dd>' + CH.money(r.tax) + '</dd><dt>Key</dt><dd>' + CH.esc(r.key) + '</dd><dt>flags</dt><dd>' + (r.flags.length ? r.flags.join(', ') : '无') + '</dd></dl>' +
+      '<div><div style="font-size:11px;color:var(--faint);margin-bottom:4px">raw JSON（厂商原始片段）</div><div class="raw">' + CH.esc(JSON.stringify({ connector: r.channel, vendor: r.vendor, account: r.account, occurred_at: r.date + 'T00:00:00Z', amount: r.amount, currency: r.currency, transaction_id: 'txn-' + r.date + '-' + r.vendor, item: r.name, fee_type: 'usage', granularity: r.granularity, record_type: r.recordType, dimensions: { PROJECT: 'demo' }, raw: { original_field: '示例原始值' } }, null, 2)) + '</div></div>' +
+      '</div></td>';
+    tr.after(detail);
+  });
+  $('btn-expand-hint').addEventListener('click', function () { CH.toast('点击任意明细行即可展开 raw JSON 与 flags'); });
+  $('btn-collect').addEventListener('click', function () { CH.toast('采集完成：新增 100 / 更新 18（演示）'); });
+  // 导出/推送
+  $('btn-health-report').addEventListener('click', function () {
+    var md = '# CostHub 数据健康报告\n\n- 生成时间：' + new Date().toLocaleString('zh-CN') + '\n- 基准币：CNY\n- 统计粒度：' + (state.fallback ? 'MONTH->DAY（回退）' : state.gran) + '\n- 记录类型：detail\n- 健康分：' + score + '\n- 总消费（含税）：¥12,345.67\n- 对账：ok 12 / mismatch ' + mismatch + ' / missing_total ' + missing + '\n- 异常：' + D.anomalies.length + ' 条\n\n## 对账明细\n' +
+      D.reconcile.map(function (r) { return '- ' + r.account + ' ' + r.period + ' [' + r.granularity + '] ' + r.status + '（合计 ' + r.total + ' / 明细 ' + r.detail + ' / 差额 ' + r.diff + '）'; }).join('\n') +
+      '\n\n## 异常清单\n' + D.anomalies.map(function (a) { return '- [' + a.kind + '/' + a.severity + '] ' + a.message; }).join('\n') + '\n';
+    download('costhub-health-report.md', md, 'text/markdown;charset=utf-8');
+    CH.toast('已生成并下载 Markdown 健康报告');
+  });
+  $('btn-export-csv').addEventListener('click', function () {
+    var rows = filteredRecords();
+    var lines = ['日期,供应商,账号,名称,原币金额,币种,折算CNY,粒度,记录类型'];
+    rows.forEach(function (r) { lines.push([r.date, r.vendorName, r.account, r.name, r.amount, r.currency, r.base, r.granularity, r.recordType].join(',')); });
+    download('costhub-records.csv', '\ufeff' + lines.join('\n'), 'text/csv;charset=utf-8');
+    CH.toast('已导出 ' + rows.length + ' 条 CSV（演示）');
+  });
+  $('btn-dryrun').addEventListener('click', function () {
+    CH.toast('dry-run：将投递 ' + filteredRecords().length + ' 条，不生成远端产物（演示）');
+  });
+  $('btn-push').addEventListener('click', function () {
+    CH.toast('已推送 ' + filteredRecords().length + ' 条到财务目标（演示，重复推送按幂等键跳过）');
+  });
+})();
+</script>
+</body>
+</html>

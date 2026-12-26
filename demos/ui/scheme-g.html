@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方案 G · 可拖拽模块化工作台 — CostHub</title>
+<style>
+  :root { --bg: #eef1f5; --card: #fff; --line: #e3e8ef; --line-2: #eef1f6; --text: #1b2433; --soft: #5f6c80; --faint: #8d99ac; --accent: #4f6ef7; --accent-soft: #eef2ff; --ok: #12a06a; --warn: #c27803; --bad: #dc2626; --radius: 13px; --shadow: 0 1px 2px rgba(20,30,60,.04), 0 5px 16px rgba(20,30,60,.05); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  button, input, select { font: inherit; color: inherit; }
+  .topbar { background: #fff; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 30; }
+  .topbar-in { max-width: 1400px; margin: 0 auto; padding: 10px 22px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; margin-right: 6px; white-space: nowrap; }
+  .brand .mark { width: 27px; height: 27px; border-radius: 8px; background: linear-gradient(135deg, #4f6ef7, #8a7dff); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; }
+  .fbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .fpill { border: 1px solid var(--line); background: #fafbfe; border-radius: 8px; padding: 5px 9px; font-size: 11.5px; color: var(--soft); cursor: pointer; white-space: nowrap; }
+  .fpill:hover { border-color: #c5cfe4; color: var(--text); }
+  .fpill b { color: var(--text); font-weight: 600; }
+  .spacer { flex: 1; }
+  .presets { display: inline-flex; background: #eef1f7; border-radius: 9px; padding: 2px; }
+  .presets button { border: 0; background: transparent; padding: 4px 10px; border-radius: 7px; font-size: 11.5px; cursor: pointer; color: var(--soft); }
+  .presets button.active { background: #fff; color: var(--accent); font-weight: 600; box-shadow: 0 1px 3px rgba(20,30,60,.12); }
+  .btn { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 6px 11px; font-size: 12px; cursor: pointer; }
+  .btn:hover { border-color: #c2cce2; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn.editing { background: var(--accent-soft); border-color: #b9c4ff; color: var(--accent); font-weight: 600; }
+  .avatar { width: 28px; height: 28px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; }
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 16px 22px 40px; }
+  .edit-hint { display: none; background: #eef2ff; border: 1px dashed #b7c3ff; color: #3f55b8; border-radius: 10px; padding: 8px 13px; font-size: 12px; margin-bottom: 12px; align-items: center; gap: 8px; }
+  body.editing .edit-hint { display: flex; }
+  .canvas { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; align-items: start; }
+  .widget { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); display: flex; flex-direction: column; min-height: 136px; overflow: hidden; position: relative; transition: box-shadow .18s, border-color .18s, transform .18s; }
+  .widget.span2 { grid-column: span 2; }
+  .widget.span3 { grid-column: span 3; }
+  body.editing .widget { border-style: dashed; border-color: #aab8ff; cursor: grab; }
+  body.editing .widget:hover { border-color: var(--accent); box-shadow: 0 8px 22px rgba(79,110,247,.18); }
+  .widget.dragging { opacity: .45; }
+  .widget.drag-over { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(79,110,247,.22); }
+  .w-head { display: flex; align-items: center; gap: 7px; padding: 10px 13px 0; min-height: 34px; }
+  .w-head .grip { display: none; color: var(--faint); cursor: grab; font-size: 13px; letter-spacing: -2px; }
+  body.editing .w-head .grip { display: inline; }
+  .w-head h2 { margin: 0; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .w-head .w-tools { margin-left: auto; display: flex; gap: 4px; }
+  .w-btn { width: 22px; height: 22px; border: 1px solid transparent; background: transparent; border-radius: 6px; cursor: pointer; color: var(--faint); font-size: 12px; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+  .w-btn:hover { background: #f1f4fa; color: var(--text); }
+  .w-btn.del:hover { background: #fdecec; color: var(--bad); }
+  body:not(.editing) .w-btn.edit-only { display: none; }
+  .w-body { padding: 8px 13px 13px; flex: 1; min-height: 0; }
+  .kpi-big { font-size: 25px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.4px; margin-top: 4px; }
+  .kpi-sub { font-size: 11px; color: var(--faint); margin-top: 2px; }
+  .delta { color: var(--ok); font-weight: 600; }
+  .pill { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; white-space: nowrap; }
+  .pill.ok { background: #e6f7ef; color: #0e8a58; } .pill.warn { background: #fdf1df; color: #b26b00; } .pill.bad { background: #fdecec; color: #c73838; } .pill.info { background: #eef2ff; color: #4f6ef7; } .pill.gray { background: #eef2f6; color: var(--soft); }
+  .mini-list { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+  .mini-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px dashed var(--line-2); }
+  .mini-row:last-child { border-bottom: 0; }
+  .mini-row .mt { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
+  .mini-row .mv { font-variant-numeric: tabular-nums; font-family: Consolas, monospace; font-size: 11.5px; }
+  .mini-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  .mini-table th { text-align: left; color: var(--faint); font-weight: 500; padding: 4px 6px; border-bottom: 1px solid var(--line-2); white-space: nowrap; }
+  .mini-table td { padding: 5px 6px; border-bottom: 1px solid #f3f5f9; white-space: nowrap; }
+  .mini-table td.num, .mini-table th.num { text-align: right; font-family: Consolas, monospace; font-variant-numeric: tabular-nums; }
+  .empty-widget { color: var(--faint); font-size: 12px; padding: 18px 0; text-align: center; }
+  .modal-mask { position: fixed; inset: 0; background: rgba(15,23,42,.34); display: none; align-items: center; justify-content: center; z-index: 60; padding: 20px; }
+  .modal-mask.show { display: flex; }
+  .modal { background: #fff; border-radius: 14px; width: min(520px, 100%); max-height: 80vh; overflow: auto; box-shadow: 0 24px 60px rgba(15,23,42,.22); }
+  .modal-head { padding: 15px 18px; border-bottom: 1px solid var(--line-2); display: flex; justify-content: space-between; align-items: center; }
+  .modal-head h3 { margin: 0; font-size: 14px; }
+  .modal-body { padding: 12px 18px 18px; display: flex; flex-direction: column; gap: 8px; }
+  .add-item { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; font-size: 12.5px; }
+  .add-item .nm { flex: 1; }
+  .add-item .tag { font-size: 10.5px; color: var(--faint); }
+  .toast-g { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); background: rgba(15,23,42,.92); color: #fff; padding: 9px 18px; border-radius: 999px; font-size: 12.5px; z-index: 99; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast-g.show { opacity: 1; }
+  @media (max-width: 1100px) { .canvas { grid-template-columns: repeat(2, minmax(0, 1fr)); } .widget.span3 { grid-column: span 2; } }
+  @media (max-width: 680px) { .canvas { grid-template-columns: 1fr; } .widget.span2, .widget.span3 { grid-column: span 1; } .topbar-in { padding: 10px 14px; } .wrap { padding: 12px 14px 30px; } }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-in">
+    <div class="brand"><span class="mark">◈</span>CostHub 工作台</div>
+    <div class="fbar">
+      <span class="fpill">粒度 <b>DAY</b></span>
+      <span class="fpill">日期 <b>2026-12</b></span>
+      <span class="fpill">账号 <b>全部</b></span>
+      <span class="fpill">供应商 <b>全部</b></span>
+    </div>
+    <div class="spacer"></div>
+    <div class="presets" id="presets">
+      <button data-preset="ops" class="active">运营视图</button>
+      <button data-preset="finance">财务视图</button>
+      <button data-preset="dev">研发视图</button>
+    </div>
+    <button class="btn" id="btn-add-widget">＋ 添加组件</button>
+    <button class="btn" id="btn-edit">✎ 编辑布局</button>
+    <button class="btn" id="btn-reset">恢复默认</button>
+    <span class="avatar">AD</span>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="edit-hint">
+    <span>✋</span><span><b>编辑模式</b>：拖动任意组件可调整顺序；组件右上角的 <b>↔</b> 切换宽度（1 格 / 2 格），<b>×</b> 移除组件；布局会自动保存在浏览器 localStorage。</span>
+  </div>
+  <div class="canvas" id="canvas"></div>
+</div>
+
+<div class="modal-mask" id="add-mask">
+  <div class="modal">
+    <div class="modal-head"><h3>添加组件</h3><button class="w-btn" id="add-close">×</button></div>
+    <div class="modal-body" id="add-list"></div>
+  </div>
+</div>
+<div class="toast-g" id="g-toast"></div>
+
+<script src="assets/mock.js"></script>
+<script>
+(function () {
+  var D = CH.DATA;
+  var STORAGE_KEY = 'costhub-demo-g-layout-v1';
+  var ALL = [
+    { id: 'total', title: '总消费（含税）', span: 1, tag: 'KPI', render: function () { return '<div class="kpi-big">¥12,345.67</div><div class="kpi-sub"><span class="delta">▲ 12.3%</span> 较上周期 · 基准币 CNY · detail · DAY</div>'; } },
+    { id: 'count', title: '记录与异常', span: 1, tag: 'KPI', render: function () { return '<div style="display:flex;gap:18px"><div><div class="kpi-big">128</div><div class="kpi-sub">明细记录数</div></div><div><div class="kpi-big" style="color:var(--warn)">5</div><div class="kpi-sub">异常待处理</div></div><div><div class="kpi-big" style="color:var(--bad)">1</div><div class="kpi-sub">对账不一致</div></div></div>'; } },
+    { id: 'trend', title: '消费趋势', span: 2, tag: '图表', render: function (body) { body.innerHTML = '<div id="w-chart-trend"></div>'; CH.lineChart(body.querySelector('#w-chart-trend'), [{ values: D.trend, color: '#4f6ef7' }], { labels: D.trendLabels, height: 170, areaOpacity: 0.18 }); } },
+    { id: 'vendor', title: '供应商占比', span: 1, tag: '图表', render: function (body) {
+      body.innerHTML = '<div style="display:flex;align-items:center;gap:10px"><div style="width:46%" id="w-chart-donut"></div><div style="flex:1;font-size:11.5px;display:flex;flex-direction:column;gap:5px">' + D.vendors.slice(0, 4).map(function (v, i) { return '<div style="display:flex;gap:6px;align-items:center"><i style="width:7px;height:7px;border-radius:50%;background:' + CH.palette[i % CH.palette.length] + ';display:inline-block"></i><span style="flex:1;color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + v.name + '</span><b style="font-family:Consolas,monospace;font-size:11px">' + (v.value / D.kpi.total * 100).toFixed(0) + '%</b></div>'; }).join('') + '</div></div>';
+      CH.donut(body.querySelector('#w-chart-donut'), D.vendors, { size: 104, width: 14, center: '', sub: '' });
+    } },
+    { id: 'accounts', title: '账号消费', span: 1, tag: '图表', render: function (body) { CH.hbars(body, D.accounts, { labelWidth: 62, barHeight: 7, rowPad: '4px 0', valWidth: 76, labelColor: 'var(--soft)' }); } },
+    { id: 'categories', title: '费用分类 Top', span: 1, tag: '图表', render: function (body) { CH.hbars(body, D.categories, { labelWidth: 88, barHeight: 7, rowPad: '4px 0', valWidth: 76, labelColor: 'var(--soft)' }); } },
+    { id: 'anomalies', title: '异常列表', span: 1, tag: '风险', render: function () {
+      return '<div class="mini-list">' + D.anomalies.slice(0, 4).map(function (a) { return '<div class="mini-row"><span class="pill ' + (a.severity === 'warning' ? 'warn' : 'info') + '">' + a.kind + '</span><span class="mt">' + CH.esc(a.message) + '</span><span class="mv">' + a.period.slice(5) + '</span></div>'; }).join('') + '</div>';
+    } },
+    { id: 'reconcile', title: '对账摘要', span: 2, tag: '风险', render: function () {
+      return '<table class="mini-table"><thead><tr><th>账号</th><th>周期</th><th>粒度</th><th class="num">合计</th><th class="num">明细</th><th>状态</th></tr></thead><tbody>' +
+        D.reconcile.slice(0, 4).map(function (r) { return '<tr><td>' + r.account + '</td><td>' + r.period + '</td><td>' + r.granularity + '</td><td class="num">' + CH.money(r.total) + '</td><td class="num">' + CH.money(r.detail) + '</td><td><span class="pill ' + (r.status === 'ok' ? 'ok' : r.status === 'mismatch' ? 'bad' : 'warn') + '">' + r.status + '</span></td></tr>'; }).join('') + '</tbody></table>';
+    } },
+    { id: 'deliveries', title: '最近投递', span: 1, tag: '出口', render: function () {
+      return '<div class="mini-list">' + D.deliveries.slice(0, 4).map(function (d) { return '<div class="mini-row"><span class="pill ' + (d.status === 'ok' ? 'ok' : 'bad') + '">' + d.status + '</span><span class="mt">' + CH.esc(d.target) + ' · ' + d.integration + '</span><span class="mv">' + d.count + ' 条</span></div>'; }).join('') + '</div>';
+    } },
+    { id: 'targets', title: '财务目标', span: 1, tag: '出口', render: function () {
+      return '<div class="mini-list">' + D.targets.map(function (t) { return '<div class="mini-row"><span class="mt"><b style="color:var(--text);font-weight:600">' + CH.esc(t.name) + '</b><br>' + t.scope.join(' · ') + '</span><span class="pill ok">就绪</span></div>'; }).join('') + '</div>';
+    } },
+    { id: 'records', title: '最近明细', span: 3, tag: '表格', render: function () {
+      return '<table class="mini-table"><thead><tr><th>日期</th><th>供应商</th><th>账号</th><th>名称</th><th class="num">原币</th><th class="num">折算 CNY</th><th>口径</th></tr></thead><tbody>' +
+        D.records.filter(function (r) { return r.recordType === 'detail'; }).slice(0, 5).map(function (r) { return '<tr><td>' + r.date + '</td><td>' + CH.esc(r.vendorName) + '</td><td>' + r.account + '</td><td>' + CH.esc(r.name) + '</td><td class="num">' + CH.money(r.amount, r.currency) + '</td><td class="num">' + CH.money(r.base) + '</td><td><span class="pill ' + (r.granularity === 'DAY' ? 'info' : 'warn') + '">' + r.granularity + '</span></td></tr>'; }).join('') + '</tbody></table>';
+    } },
+    { id: 'archive', title: '账单归档', span: 1, tag: '数据', render: function () {
+      return '<div class="mini-list"><div class="mini-row"><span class="pill info">raw</span><span class="mt">aliyun_bailian / prod</span><span class="mv">120 条</span></div><div class="mini-row"><span class="pill ok">normalized</span><span class="mt">aliyun_bailian / prod</span><span class="mv">118 条</span></div><div class="mini-row"><span class="pill info">raw</span><span class="mt">openai / demo-a</span><span class="mv">48 条</span></div></div>';
+    } }
+  ];
+  var WIDGETS = {};
+  ALL.forEach(function (w) { WIDGETS[w.id] = w; });
+  var PRESETS = {
+    ops: ['total', 'count', 'trend', 'anomalies', 'vendor', 'accounts', 'categories', 'records', 'deliveries'],
+    finance: ['total', 'reconcile', 'categories', 'accounts', 'deliveries', 'targets', 'records', 'trend', 'count'],
+    dev: ['count', 'total', 'trend', 'vendor', 'accounts', 'anomalies', 'records', 'archive', 'categories']
+  };
+  var state = { preset: 'ops', editing: false, order: [], spans: {} };
+  var dragId = null;
+  function $(id) { return document.getElementById(id); }
+  function toast(msg) {
+    var el = $('g-toast'); el.textContent = msg; el.classList.add('show');
+    clearTimeout(toast._t); toast._t = setTimeout(function () { el.classList.remove('show'); }, 1900);
+  }
+  function load() {
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        var saved = JSON.parse(raw);
+        if (saved && Array.isArray(saved.order)) {
+          state.order = saved.order.filter(function (id) { return WIDGETS[id]; });
+          state.spans = saved.spans || {};
+          state.preset = saved.preset || '';
+          return;
+        }
+      }
+    } catch (e) { /* ignore */ }
+    applyPreset('ops', true);
+  }
+  function save() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ order: state.order, spans: state.spans, preset: state.preset })); } catch (e) { /* ignore */ }
+  }
+  function applyPreset(name, silent) {
+    state.preset = name;
+    state.order = PRESETS[name].slice();
+    state.spans = {};
+    document.querySelectorAll('#presets button').forEach(function (b) { b.classList.toggle('active', b.dataset.preset === name); });
+    renderCanvas(); save();
+    if (!silent) toast('已切换为「' + ({ ops: '运营视图', finance: '财务视图', dev: '研发视图' }[name] || name) + '」预设布局');
+  }
+  function spanOf(id) { return state.spans[id] || WIDGETS[id].span || 1; }
+  function renderCanvas() {
+    var canvas = $('canvas');
+    canvas.innerHTML = state.order.map(function (id) {
+      var w = WIDGETS[id];
+      if (!w) return '';
+      var span = spanOf(id);
+      return '<article class="widget' + (span >= 3 ? ' span3' : span === 2 ? ' span2' : '') + '" data-id="' + id + '">' +
+        '<div class="w-head"><span class="grip">⋮⋮</span><h2>' + w.title + '</h2>' +
+        '<div class="w-tools">' +
+        '<button class="w-btn edit-only" data-act="span" title="切换宽度">↔</button>' +
+        '<button class="w-btn edit-only del" data-act="remove" title="移除组件">×</button>' +
+        '<button class="w-btn" data-act="refresh" title="刷新组件">↻</button>' +
+        '<button class="w-btn" data-act="open" title="下钻查看">↗</button>' +
+        '</div></div>' +
+        '<div class="w-body"></div></article>';
+    }).join('');
+    state.order.forEach(function (id) {
+      var el = canvas.querySelector('.widget[data-id="' + id + '"] .w-body');
+      if (el) WIDGETS[id].render(el);
+    });
+    document.querySelectorAll('.widget').forEach(function (el) { el.draggable = state.editing; });
+  }
+  // 视图动作
+  $('presets').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    applyPreset(b.dataset.preset);
+  });
+  $('btn-edit').addEventListener('click', function () {
+    state.editing = !state.editing;
+    document.body.classList.toggle('editing', state.editing);
+    this.classList.toggle('editing', state.editing);
+    this.textContent = state.editing ? '✓ 完成编辑' : '✎ 编辑布局';
+    $('canvas').querySelectorAll('.widget').forEach(function (el) { el.draggable = state.editing; });
+    if (state.editing) toast('进入编辑模式：拖动组件排序，或调整宽度 / 移除组件');
+    else { save(); toast('布局已保存到本地（localStorage）'); }
+  });
+  $('btn-reset').addEventListener('click', function () {
+    localStorage.removeItem(STORAGE_KEY);
+    applyPreset('ops', true);
+    toast('已恢复默认布局（运营视图）');
+  });
+  $('btn-add-widget').addEventListener('click', renderAddList);
+  function renderAddList() {
+    var missing = ALL.filter(function (w) { return state.order.indexOf(w.id) < 0; });
+    $('add-list').innerHTML = missing.length ? missing.map(function (w) {
+      return '<div class="add-item"><span class="pill gray">' + w.tag + '</span><span class="nm">' + w.title + '</span><button class="btn sm" data-add="' + w.id + '">＋ 添加</button></div>';
+    }).join('') : '<div style="padding:16px;text-align:center;color:var(--faint);font-size:12.5px">所有组件都已添加到画布中</div>';
+    $('add-mask').classList.add('show');
+  }
+  $('add-close').addEventListener('click', function () { $('add-mask').classList.remove('show'); });
+  $('add-mask').addEventListener('click', function (e) { if (e.target === this) this.classList.remove('show'); });
+  $('add-list').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-add]'); if (!b) return;
+    var id = b.dataset.add;
+    state.order.push(id);
+    renderCanvas(); save();
+    renderAddList();
+    toast('已添加组件：' + WIDGETS[id].title);
+  });
+  // 组件按钮 & 拖拽
+  var canvas = $('canvas');
+  canvas.addEventListener('click', function (e) {
+    var btn = e.target.closest('.w-btn'); if (!btn) return;
+    var widget = btn.closest('.widget'); if (!widget) return;
+    var id = widget.dataset.id;
+    var act = btn.dataset.act;
+    if (act === 'remove') {
+      state.order = state.order.filter(function (x) { return x !== id; });
+      if (state.preset === 'ops' || state.preset === 'finance' || state.preset === 'dev') state.preset = state.preset + '*';
+      renderCanvas(); save(); toast('已移除组件：' + WIDGETS[id].title);
+    } else if (act === 'span') {
+      var cur = spanOf(id);
+      state.spans[id] = cur >= 2 ? 1 : 2;
+      renderCanvas(); save();
+    } else if (act === 'refresh') {
+      WIDGETS[id].render(widget.querySelector('.w-body'));
+      toast('已刷新：' + WIDGETS[id].title);
+    } else if (act === 'open') {
+      toast('下钻查看「' + WIDGETS[id].title + '」完整页面（演示）');
+    }
+  });
+  canvas.addEventListener('dragstart', function (e) {
+    if (!state.editing) { e.preventDefault(); return; }
+    var widget = e.target.closest('.widget'); if (!widget) return;
+    dragId = widget.dataset.id;
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', dragId); } catch (err) { /* ignore */ }
+    widget.classList.add('dragging');
+  });
+  canvas.addEventListener('dragover', function (e) {
+    if (!state.editing || !dragId) return;
+    var widget = e.target.closest('.widget'); if (!widget || widget.dataset.id === dragId) return;
+    e.preventDefault();
+    canvas.querySelectorAll('.widget.drag-over').forEach(function (el) { el.classList.remove('drag-over'); });
+    widget.classList.add('drag-over');
+  });
+  canvas.addEventListener('dragleave', function (e) {
+    var widget = e.target.closest('.widget');
+    if (widget) widget.classList.remove('drag-over');
+  });
+  canvas.addEventListener('drop', function (e) {
+    if (!state.editing || !dragId) return;
+    e.preventDefault();
+    var target = e.target.closest('.widget');
+    canvas.querySelectorAll('.widget.drag-over').forEach(function (el) { el.classList.remove('drag-over'); });
+    if (!target || target.dataset.id === dragId) return;
+    var targetId = target.dataset.id;
+    var rect = target.getBoundingClientRect();
+    var before = e.clientX < rect.left + rect.width / 2;
+    var order = state.order.filter(function (x) { return x !== dragId; });
+    var idx = order.indexOf(targetId);
+    if (idx < 0) return;
+    order.splice(before ? idx : idx + 1, 0, dragId);
+    state.order = order;
+    if (state.preset && state.preset.indexOf('*') < 0) state.preset = state.preset + '*';
+    renderCanvas(); save();
+    toast('已调整 «' + WIDGETS[dragId].title + '» 的位置');
+  });
+  canvas.addEventListener('dragend', function () {
+    dragId = null;
+    canvas.querySelectorAll('.widget.dragging, .widget.drag-over').forEach(function (el) { el.classList.remove('dragging', 'drag-over'); });
+  });
+
+  load();
+  renderCanvas();
+})();
+</script>
+</body>
+</html>

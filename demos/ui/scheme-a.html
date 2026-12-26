@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方案 A · 清爽 SaaS 工作台 — CostHub</title>
+<style>
+  :root {
+    --bg: #f6f8fb; --card: #ffffff; --line: #e7ebf3; --text: #1b2230; --soft: #5d6982; --faint: #8c97ad;
+    --accent: #4f6ef7; --accent-soft: #eef2ff; --ok: #16a36a; --warn: #d98a0b; --danger: #e5484d;
+    --radius: 14px; --shadow: 0 1px 2px rgba(20,30,60,.04), 0 6px 20px rgba(20,30,60,.05);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; -webkit-font-smoothing: antialiased; }
+  button, select, input { font: inherit; }
+  .app { display: flex; min-height: 100vh; }
+  /* sidebar */
+  .sidebar { width: 224px; flex-shrink: 0; background: #fff; border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 18px 12px; position: sticky; top: 0; height: 100vh; }
+  .brand { display: flex; align-items: center; gap: 9px; padding: 4px 10px 18px; font-weight: 700; font-size: 17px; letter-spacing: -.2px; }
+  .brand-mark { width: 28px; height: 28px; border-radius: 9px; background: linear-gradient(135deg, #4f6ef7, #7f8dff); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; }
+  .nav-label { font-size: 11px; color: var(--faint); padding: 12px 10px 6px; letter-spacing: .6px; }
+  .nav-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: 0; background: transparent; border-radius: 9px; color: var(--soft); cursor: pointer; text-align: left; font-size: 13.5px; margin-bottom: 2px; }
+  .nav-item:hover { background: #f4f6fb; color: var(--text); }
+  .nav-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .nav-item .ico { width: 18px; text-align: center; font-size: 14px; }
+  .nav-item .badge { margin-left: auto; font-size: 11px; background: #f4f6fb; color: var(--faint); padding: 1px 7px; border-radius: 999px; }
+  .nav-item .badge.warn { background: #fdf1df; color: #b26b00; }
+  .side-user { margin-top: auto; border-top: 1px solid var(--line); padding: 14px 10px 2px; display: flex; align-items: center; gap: 10px; }
+  .avatar { width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg, #c7d2fe, #a5b4fc); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+  .side-user small { display: block; color: var(--faint); font-size: 11px; }
+  /* main */
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .topbar { position: sticky; top: 0; z-index: 20; background: rgba(246,248,251,.86); backdrop-filter: blur(8px); display: flex; align-items: center; gap: 14px; padding: 14px 26px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .topbar h1 { margin: 0; font-size: 18px; letter-spacing: -.2px; }
+  .topbar .crumbs { color: var(--faint); font-size: 12px; margin-top: 1px; }
+  .spacer { flex: 1; }
+  .seg { display: inline-flex; background: #eef1f7; border-radius: 9px; padding: 3px; gap: 2px; }
+  .seg button { border: 0; background: transparent; padding: 5px 10px; border-radius: 7px; font-size: 12.5px; color: var(--soft); cursor: pointer; }
+  .seg button.active { background: #fff; color: var(--accent); font-weight: 600; box-shadow: 0 1px 3px rgba(20,30,60,.12); }
+  .btn { border: 1px solid var(--line); background: #fff; color: var(--text); border-radius: 9px; padding: 7px 13px; font-size: 12.5px; cursor: pointer; }
+  .btn:hover { border-color: #c7d0e4; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn.primary:hover { background: #405ee6; }
+  .last-collect { font-size: 12px; color: var(--faint); }
+  .content { padding: 22px 26px 48px; display: flex; flex-direction: column; gap: 18px; max-width: 1440px; width: 100%; }
+  .view { display: none; flex-direction: column; gap: 18px; }
+  .view.active { display: flex; }
+  /* chips */
+  .chips { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--soft); }
+  .chip { display: inline-flex; align-items: center; gap: 6px; background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; font-size: 12px; color: var(--soft); }
+  .chip b { color: var(--text); font-weight: 600; }
+  .chip button { border: 0; background: none; color: var(--faint); cursor: pointer; padding: 0; font-size: 13px; line-height: 1; }
+  .chip button:hover { color: var(--danger); }
+  /* kpi */
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .kpi { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 17px; box-shadow: var(--shadow); cursor: pointer; transition: transform .16s, border-color .16s; }
+  .kpi:hover { transform: translateY(-2px); border-color: #cdd7f3; }
+  .kpi-label { font-size: 12px; color: var(--soft); display: flex; justify-content: space-between; align-items: center; }
+  .kpi-value { font-size: 26px; font-weight: 700; letter-spacing: -.5px; margin: 8px 0 4px; font-variant-numeric: tabular-nums; }
+  .kpi-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 11.5px; color: var(--faint); }
+  .delta { font-weight: 600; }
+  .delta.up { color: var(--ok); }
+  .delta.down { color: var(--danger); }
+  .tiny-spark { width: 88px; height: 34px; }
+  /* panels */
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px 0; }
+  .panel-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .panel-head .hint { font-size: 11.5px; color: var(--faint); }
+  .panel-body { padding: 12px 18px 16px; }
+  .grid-2 { display: grid; grid-template-columns: 1.55fr 1fr; gap: 16px; }
+  .grid-2-eq { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px 14px; margin-top: 8px; font-size: 12px; color: var(--soft); }
+  .legend i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 5px; }
+  /* table */
+  .table-wrap { overflow: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; font-weight: 600; font-size: 11.5px; color: var(--faint); padding: 10px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; background: #fbfcfe; }
+  td { padding: 10px 14px; border-bottom: 1px solid #f0f3f8; white-space: nowrap; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: #f8faff; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+  .pill.ok { background: #e7f7ef; color: #0e8a58; }
+  .pill.warn { background: #fdf1df; color: #b26b00; }
+  .pill.bad { background: #fdecec; color: #c73838; }
+  .pill.info { background: #eef2ff; color: #4f6ef7; }
+  .pager { display: flex; justify-content: space-between; align-items: center; padding: 12px 18px; font-size: 12px; color: var(--faint); border-top: 1px solid #f0f3f8; }
+  .empty { padding: 34px; text-align: center; color: var(--faint); font-size: 13px; }
+  /* drawer */
+  .drawer-mask { position: fixed; inset: 0; background: rgba(15,23,42,.32); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 40; }
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(430px, 92vw); background: #fff; box-shadow: -12px 0 40px rgba(15,23,42,.16); transform: translateX(100%); transition: transform .22s ease; z-index: 41; display: flex; flex-direction: column; }
+  body.drawer-open .drawer-mask { opacity: 1; pointer-events: auto; }
+  body.drawer-open .drawer { transform: translateX(0); }
+  .drawer-head { padding: 18px 20px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: flex-start; }
+  .drawer-head h3 { margin: 0 0 2px; font-size: 16px; }
+  .drawer-head small { color: var(--faint); }
+  .drawer-body { padding: 16px 20px 28px; overflow: auto; display: flex; flex-direction: column; gap: 14px; }
+  .kv { display: grid; grid-template-columns: 92px 1fr; gap: 8px 12px; font-size: 13px; }
+  .kv dt { color: var(--faint); margin: 0; }
+  .kv dd { margin: 0; word-break: break-all; }
+  .raw { background: #0f172a; color: #cbd5e1; border-radius: 10px; padding: 12px; font: 12px/1.6 Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
+  .close-x { border: 0; background: #f1f4fa; width: 28px; height: 28px; border-radius: 8px; cursor: pointer; color: var(--soft); }
+  .settings-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .settings-card { border: 1px solid var(--line); border-radius: 12px; padding: 16px; background: #fff; }
+  .settings-card h3 { margin: 0 0 6px; font-size: 13.5px; }
+  .settings-card p { margin: 0 0 12px; font-size: 12px; color: var(--soft); line-height: 1.6; }
+  .toast-demo { display: none; }
+  @media (max-width: 1100px) {
+    .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+    .grid-2, .grid-2-eq, .settings-cards { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 760px) {
+    .sidebar { display: none; }
+    .content { padding: 16px; }
+    .topbar { padding: 12px 16px; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark">◈</span> CostHub</div>
+    <div class="nav-label">工作台</div>
+    <button class="nav-item active" data-view="overview" data-title="总览"><span class="ico">▦</span>总览</button>
+    <button class="nav-item" data-view="records" data-title="明细记录"><span class="ico">≡</span>明细记录</button>
+    <button class="nav-item" data-view="reconcile" data-title="对账与异常"><span class="ico">⚖</span>对账与异常<span class="badge warn">3</span></button>
+    <button class="nav-item" data-view="archives" data-title="账单归档"><span class="ico">▣</span>账单归档</button>
+    <button class="nav-item" data-view="targets" data-title="财务目标"><span class="ico">◎</span>财务目标</button>
+    <button class="nav-item" data-view="deliveries" data-title="投递记录"><span class="ico">⇪</span>投递记录</button>
+    <div class="nav-label">配置</div>
+    <button class="nav-item" data-view="plugins" data-title="插件市场"><span class="ico">◧</span>插件市场</button>
+    <button class="nav-item" data-view="settings" data-title="系统设置"><span class="ico">⚙</span>系统设置</button>
+    <div class="side-user">
+      <span class="avatar">AD</span>
+      <div><b style="font-size:13px">admin</b><small>管理员</small></div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="page-title">总览</h1>
+        <div class="crumbs">工作台 / <span id="crumb">总览</span></div>
+      </div>
+      <div class="spacer"></div>
+      <div class="seg" id="date-presets">
+        <button data-preset="7d">近 7 天</button>
+        <button data-preset="30d" class="active">近 30 天</button>
+        <button data-preset="month">本月</button>
+        <button data-preset="custom">自定义</button>
+      </div>
+      <div class="seg" id="gran-seg">
+        <button data-gran="DAY" class="active">按天 DAY</button>
+        <button data-gran="MONTH">按月 MONTH</button>
+      </div>
+      <span class="last-collect">最后采集 <b id="last-collect">10:20:33</b></span>
+      <button class="btn primary" id="btn-collect">⚡ 立即采集</button>
+      <button class="btn" id="btn-refresh">刷新</button>
+    </header>
+
+    <div class="content">
+      <!-- ============ 总览 ============ -->
+      <section class="view active" id="view-overview">
+        <div class="chips" id="overview-chips">
+          <span class="chip">粒度 <b>DAY</b></span>
+          <span class="chip">日期 <b>2026-11-16 ~ 2026-12-15</b></span>
+          <span class="chip">账号 <b>全部</b></span>
+          <span class="chip" id="chip-vendor-slot" hidden>供应商 <b id="chip-vendor"></b><button id="chip-vendor-x">×</button></span>
+        </div>
+
+        <div class="kpi-grid">
+          <article class="kpi" data-kpi="total">
+            <div class="kpi-label">总消费（含税）<span class="pill info">detail · DAY</span></div>
+            <div class="kpi-value" id="kpi-total">¥0.00</div>
+            <div class="kpi-foot"><span class="delta up">▲ 12.3%</span><span>较上周期</span><span class="tiny-spark" id="spark-total"></span></div>
+          </article>
+          <article class="kpi" data-kpi="pretax">
+            <div class="kpi-label">不含税金额</div>
+            <div class="kpi-value" id="kpi-pretax">¥0.00</div>
+            <div class="kpi-foot"><span class="delta up">▲ 10.8%</span><span>较上周期</span><span class="tiny-spark" id="spark-pre"></span></div>
+          </article>
+          <article class="kpi" data-kpi="tax">
+            <div class="kpi-label">税额</div>
+            <div class="kpi-value" id="kpi-tax">¥0.00</div>
+            <div class="kpi-foot"><span class="delta up">▲ 9.1%</span><span>按同一汇率折算</span></div>
+          </article>
+          <article class="kpi" data-kpi="count">
+            <div class="kpi-label">记录数</div>
+            <div class="kpi-value" id="kpi-count">0</div>
+            <div class="kpi-foot"><span>共 4 个账号</span><span>detail 明细</span></div>
+          </article>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>消费趋势</h2><span class="hint">按天 · 基准币 CNY · 点击图表查看明细</span></div>
+          <div class="panel-body" id="chart-trend" style="cursor:pointer"></div>
+        </div>
+
+        <div class="grid-2-eq">
+          <div class="panel">
+            <div class="panel-head"><h2>供应商占比</h2><span class="hint">Top 5 · 点击查看明细</span></div>
+            <div class="panel-body">
+              <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
+                <div style="flex:1;min-width:170px" id="chart-donut"></div>
+                <div style="flex:1;min-width:150px;font-size:12.5px" id="donut-legend"></div>
+              </div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h2>账号消费</h2><span class="hint">点击账号筛选明细</span></div>
+            <div class="panel-body" id="chart-accounts"></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>最近明细</h2>
+            <button class="btn" id="btn-all-records">查看全部明细 →</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>日期</th><th>供应商</th><th>账号</th><th>名称</th><th class="num">原币金额</th><th class="num">折算金额 CNY</th><th>口径</th></tr></thead>
+              <tbody id="recent-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 明细 ============ -->
+      <section class="view" id="view-records">
+        <div class="chips" id="records-chips">
+          <span class="chip">粒度 <b id="records-gran-label">DAY</b></span>
+          <span class="chip" id="records-vendor-chip" hidden>供应商 <b id="records-vendor-label"></b><button id="records-vendor-x">×</button></span>
+          <span class="chip" id="records-account-chip" hidden>账号 <b id="records-account-label"></b><button id="records-account-x">×</button></span>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>明细记录 <span class="hint" id="records-count">0 条</span></h2>
+            <div style="display:flex;gap:8px">
+              <input id="records-search" placeholder="搜索名称 / 账号…" style="border:1px solid var(--line);border-radius:9px;padding:6px 11px;font-size:12.5px;outline:none">
+              <button class="btn" id="btn-export-csv">导出 CSV</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>日期</th><th>渠道</th><th>账号</th><th>Key</th><th>业务类型</th><th>名称</th><th class="num">金额</th><th class="num">折算 CNY</th><th class="num">税</th><th>口径</th></tr></thead>
+              <tbody id="records-body"></tbody>
+            </table>
+          </div>
+          <div class="empty" id="records-empty" hidden>没有匹配的记录（试试清除筛选条件）</div>
+          <div class="pager"><span>第 1-10 条 / 共 128 条（演示数据 14 条）</span><span><button class="btn" id="btn-prev">上一页</button> <button class="btn" id="btn-next">下一页</button></span></div>
+        </div>
+      </section>
+
+      <!-- ============ 对账 ============ -->
+      <section class="view" id="view-reconcile">
+        <div class="kpi-grid">
+          <div class="kpi"><div class="kpi-label">核对通过</div><div class="kpi-value" style="color:var(--ok)">12</div><div class="kpi-foot">同粒度 detail vs total 一致</div></div>
+          <div class="kpi"><div class="kpi-label">不一致 mismatch</div><div class="kpi-value" style="color:var(--warn)">1</div><div class="kpi-foot">合计 50 vs 明细 30</div></div>
+          <div class="kpi"><div class="kpi-label">缺合计行 missing_total</div><div class="kpi-value" style="color:var(--warn)">2</div><div class="kpi-foot">只有明细无法对账</div></div>
+          <div class="kpi"><div class="kpi-label">异常记录</div><div class="kpi-value">5</div><div class="kpi-foot">spike / 混币种 / 缺币种</div></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>对账结果</h2><span class="hint">点击行跳转到对应账号明细</span></div>
+          <div class="table-wrap"><table><thead><tr><th>账号</th><th>周期</th><th>粒度</th><th class="num">合计</th><th class="num">明细</th><th class="num">差额</th><th>状态</th></tr></thead><tbody id="recon-body"></tbody></table></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>异常检测</h2><span class="hint">按类型分组</span></div>
+          <div class="table-wrap"><table><thead><tr><th>类型</th><th>级别</th><th>周期</th><th>说明</th></tr></thead><tbody id="anomaly-body"></tbody></table></div>
+        </div>
+      </section>
+
+      <!-- ============ 账单归档 ============ -->
+      <section class="view" id="view-archives">
+        <div class="panel">
+          <div class="panel-head"><h2>账单归档</h2><span class="hint">原始账单与标准化结果按 (周期, 粒度) 留档</span></div>
+          <div class="table-wrap"><table><thead><tr><th>来源</th><th>账号</th><th>周期</th><th>类型</th><th>条数</th><th>SHA256</th></tr></thead><tbody>
+            <tr><td>aliyun_bailian</td><td>prod</td><td>2026-12-01</td><td><span class="pill info">raw</span></td><td>120</td><td>9f2c…a1</td></tr>
+            <tr><td>aliyun_bailian</td><td>prod</td><td>2026-12-01</td><td><span class="pill ok">normalized</span></td><td>118</td><td>7be1…c4</td></tr>
+            <tr><td>openai</td><td>prod</td><td>2026-12-10</td><td><span class="pill info">raw</span></td><td>48</td><td>3ad9…e2</td></tr>
+            <tr><td>saas</td><td>demo-b</td><td>2026-12-02</td><td><span class="pill ok">normalized</span></td><td>5</td><td>b640…f8</td></tr>
+          </tbody></table></div>
+        </div>
+      </section>
+
+      <!-- ============ 财务目标 ============ -->
+      <section class="view" id="view-targets">
+        <div class="panel">
+          <div class="panel-head"><h2>财务目标</h2><span class="hint">多实例下游出口，按目标隔离幂等账本</span></div>
+          <div class="table-wrap"><table><thead><tr><th>目标</th><th>出口</th><th>范围</th><th>最近投递</th><th>状态</th><th></th></tr></thead><tbody id="targets-body"></tbody></table></div>
+        </div>
+      </section>
+
+      <!-- ============ 投递记录 ============ -->
+      <section class="view" id="view-deliveries">
+        <div class="panel">
+          <div class="panel-head"><h2>投递记录</h2><span class="hint">最近 100 条</span></div>
+          <div class="table-wrap"><table><thead><tr><th>目标</th><th>出口</th><th>状态</th><th class="num">投递</th><th class="num">跳过</th><th>时间</th></tr></thead><tbody id="deliveries-body"></tbody></table></div>
+        </div>
+      </section>
+
+      <!-- ============ 插件市场 ============ -->
+      <section class="view" id="view-plugins">
+        <div class="panel">
+          <div class="panel-head"><h2>插件市场</h2><span class="hint">数据源 / 财务出口插件</span></div>
+          <div class="panel-body">
+            <div class="settings-cards">
+              <div class="settings-card"><h3>weather_cost <span class="pill ok">已安装</span></h3><p>天气 API 费用（演示连接器插件）</p><button class="btn" onclick="CH.toast('已打开插件配置')">配置</button></div>
+              <div class="settings-card"><h3>sample_finance_sink <span class="pill ok">已安装</span></h3><p>示例财务出口（JSON 快照）</p><button class="btn" onclick="CH.toast('已打开插件配置')">配置</button></div>
+              <div class="settings-card"><h3>社区市场</h3><p>浏览可安装的数据源与出口插件</p><button class="btn" onclick="CH.toast('演示：市场索引加载中…')">打开市场</button></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 系统设置 ============ -->
+      <section class="view" id="view-settings">
+        <div class="seg" id="settings-tabs" style="align-self:flex-start">
+          <button class="active" data-stab="config">采集与存储</button>
+          <button data-stab="accounts">账号</button>
+          <button data-stab="targets">财务目标</button>
+          <button data-stab="integrations">业务出口</button>
+          <button data-stab="security">安全</button>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2 id="settings-title">采集与存储</h2><span class="hint">表单从大弹窗移到独立子页面，按 config.json 分组</span></div>
+          <div class="panel-body">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;max-width:820px">
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--soft)">默认地域 region<input class="field__control" style="border:1px solid var(--line);border-radius:9px;padding:8px 10px;font-size:13px" value="cn-beijing"></label>
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--soft)">默认采集粒度<select style="border:1px solid var(--line);border-radius:9px;padding:8px 10px;font-size:13px"><option>按天 DAY</option><option>按月 MONTH</option></select></label>
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--soft)">数据库路径 db_path<input style="border:1px solid var(--line);border-radius:9px;padding:8px 10px;font-size:13px" value="data/costhub.db"></label>
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--soft)">监听地址 server.host<input style="border:1px solid var(--line);border-radius:9px;padding:8px 10px;font-size:13px" value="127.0.0.1"></label>
+            </div>
+            <div style="margin-top:16px;display:flex;gap:10px"><button class="btn primary" onclick="CH.toast('采集配置已保存（演示）')">保存采集配置</button><button class="btn">取消</button></div>
+            <p style="margin:14px 0 0;font-size:12px;color:var(--faint)">账号 / 财务目标 / 业务出口 / 安全 页签保留原配置表单能力（由 config_schema 自动渲染）。</p>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<!-- 详情抽屉 -->
+<div class="drawer-mask" id="drawer-mask"></div>
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <div class="drawer-head">
+    <div><h3 id="drawer-title">记录详情</h3><small id="drawer-sub"></small></div>
+    <button class="close-x" id="drawer-close">×</button>
+  </div>
+  <div class="drawer-body" id="drawer-body"></div>
+</aside>
+
+<script src="assets/mock.js"></script>
+<script>
+(function () {
+  var D = CH.DATA;
+  var state = { view: 'overview', gran: 'DAY', vendor: '', account: '', search: '' };
+
+  function $(id) { return document.getElementById(id); }
+  function fillKpis() {
+    $('kpi-total').textContent = CH.money(D.kpi.total);
+    $('kpi-pretax').textContent = CH.money(D.kpi.pretax);
+    $('kpi-tax').textContent = CH.money(D.kpi.tax);
+    $('kpi-count').textContent = D.kpi.count;
+    CH.sparkline($('spark-total'), D.trend.slice(-8), { color: '#4f6ef7' });
+    CH.sparkline($('spark-pre'), D.trend.map(function (v) { return v * 0.91; }).slice(-8), { color: '#35c4a0' });
+  }
+  function fillOverviewCharts() {
+    CH.lineChart($('chart-trend'), [{ values: D.trend, color: '#4f6ef7' }], { labels: D.trendLabels, height: 220 });
+    CH.donut($('chart-donut'), D.vendors, { size: 190 });
+    $('donut-legend').innerHTML = D.vendors.map(function (v, i) {
+      var pct = (v.value / D.kpi.total * 100).toFixed(1);
+      return '<div style="display:flex;align-items:center;gap:7px;padding:4px 0;cursor:pointer" data-vendor="' + v.key + '"><i style="width:8px;height:8px;border-radius:50%;background:' + CH.palette[i % CH.palette.length] + ';display:inline-block"></i><span style="flex:1">' + CH.esc(v.name) + '</span><b style="font-variant-numeric:tabular-nums">' + CH.money(v.value) + '</b><span style="color:var(--faint);width:42px;text-align:right">' + pct + '%</span></div>';
+    }).join('');
+    CH.hbars($('chart-accounts'), D.accounts, { clickable: true });
+  }
+  function moneyCell(rec) { return CH.money(rec.amount, rec.currency); }
+  function granPill(rec) {
+    return '<span class="pill ' + (rec.recordType === 'total' ? 'warn' : 'info') + '">' + rec.granularity + (rec.recordType === 'total' ? ' · total' : '') + '</span>';
+  }
+  function renderRecent() {
+    $('recent-body').innerHTML = D.records.filter(function (r) { return r.recordType === 'detail'; }).slice(0, 5).map(function (r) {
+      return '<tr data-id="' + D.records.indexOf(r) + '"><td>' + r.date + '</td><td>' + CH.esc(r.vendorName) + '</td><td>' + CH.esc(r.account) + '</td><td>' + CH.esc(r.name) + '</td><td class="num">' + moneyCell(r) + '</td><td class="num">' + CH.money(r.base) + '</td><td>' + granPill(r) + '</td></tr>';
+    }).join('');
+  }
+  function filteredRecords() {
+    return D.records.filter(function (r) {
+      if (state.vendor && r.vendor !== state.vendor) return false;
+      if (state.account && r.account !== state.account) return false;
+      if (state.search) {
+        var q = state.search.toLowerCase();
+        if ((r.name + r.account + r.vendorName + r.biz).toLowerCase().indexOf(q) < 0) return false;
+      }
+      return true;
+    });
+  }
+  function renderRecords() {
+    var rows = filteredRecords();
+    $('records-body').innerHTML = rows.map(function (r) {
+      var idx = D.records.indexOf(r);
+      return '<tr data-id="' + idx + '"><td>' + r.date + '</td><td>' + CH.esc(r.channel) + '</td><td>' + CH.esc(r.account) + '</td><td>' + CH.esc(r.key) + '</td><td>' + CH.esc(r.biz) + '</td><td>' + CH.esc(r.name) + '</td><td class="num">' + moneyCell(r) + '</td><td class="num">' + CH.money(r.base) + '</td><td class="num">' + CH.money(r.tax) + '</td><td>' + granPill(r) + '</td></tr>';
+    }).join('');
+    $('records-count').textContent = rows.length + ' 条';
+    $('records-empty').hidden = rows.length > 0;
+    $('records-gran-label').textContent = state.gran;
+    var vc = $('records-vendor-chip');
+    vc.hidden = !state.vendor;
+    if (state.vendor) $('records-vendor-label').textContent = (D.vendors.find(function (v) { return v.key === state.vendor; }) || {}).name || state.vendor;
+    var ac = $('records-account-chip');
+    ac.hidden = !state.account;
+    if (state.account) $('records-account-label').textContent = state.account;
+  }
+  function renderReconcile() {
+    var map = { ok: ['ok', '✓ 一致'], mismatch: ['bad', '✗ 不一致'], missing_total: ['warn', '? 缺合计行'] };
+    $('recon-body').innerHTML = D.reconcile.map(function (r) {
+      var m = map[r.status] || ['info', r.status];
+      return '<tr data-account="' + r.account + '" data-status="' + r.status + '"><td>' + r.account + '</td><td>' + r.period + '</td><td>' + r.granularity + '</td><td class="num">' + CH.money(r.total) + '</td><td class="num">' + CH.money(r.detail) + '</td><td class="num">' + CH.money(r.diff) + '</td><td><span class="pill ' + m[0] + '">' + m[1] + '</span></td></tr>';
+    }).join('');
+    $('anomaly-body').innerHTML = D.anomalies.map(function (a) {
+      return '<tr><td><span class="pill ' + (a.severity === 'warning' ? 'warn' : 'info') + '">' + a.kind + '</span></td><td>' + a.severity + '</td><td>' + a.period + '</td><td>' + CH.esc(a.message) + '</td></tr>';
+    }).join('');
+  }
+  function renderTargets() {
+    $('targets-body').innerHTML = D.targets.map(function (t) {
+      return '<tr><td><b>' + CH.esc(t.name) + '</b><div style="font-size:11px;color:var(--faint)">' + t.id + '</div></td><td>' + t.integration + '</td><td>' + t.scope.join(' · ') + '</td><td>' + t.last + '</td><td><span class="pill ok">已就绪</span></td><td><button class="btn" onclick="CH.toast(\'已推送到 ' + CH.esc(t.name) + '（演示）\')">推送</button></td></tr>';
+    }).join('');
+  }
+  function renderDeliveries() {
+    $('deliveries-body').innerHTML = D.deliveries.map(function (d) {
+      return '<tr><td>' + CH.esc(d.target) + '</td><td>' + d.integration + '</td><td><span class="pill ' + (d.status === 'ok' ? 'ok' : 'bad') + '">' + d.status + '</span></td><td class="num">' + d.count + '</td><td class="num">' + d.skipped + '</td><td>' + d.time + '</td></tr>';
+    }).join('');
+  }
+  function switchView(view, title) {
+    state.view = view;
+    document.querySelectorAll('.view').forEach(function (el) { el.classList.remove('active'); });
+    var target = $('view-' + view);
+    if (target) target.classList.add('active');
+    document.querySelectorAll('.nav-item').forEach(function (b) { b.classList.toggle('active', b.dataset.view === view); });
+    $('page-title').textContent = title || view;
+    $('crumb').textContent = title || view;
+  }
+  function openDrawer(idx) {
+    var r = D.records[idx];
+    if (!r) return;
+    $('drawer-title').textContent = r.name;
+    $('drawer-sub').textContent = r.date + ' · ' + r.vendorName + ' · ' + r.account;
+    $('drawer-body').innerHTML =
+      '<dl class="kv"><dt>原币金额</dt><dd>' + moneyCell(r) + '（' + r.currency + '）</dd><dt>折算金额</dt><dd>' + CH.money(r.base) + ' CNY（汇率 7.10）</dd><dt>税额</dt><dd>' + CH.money(r.tax) + '</dd><dt>口径</dt><dd>' + r.granularity + ' · ' + r.recordType + '</dd><dt>业务类型</dt><dd>' + CH.esc(r.biz) + '</dd><dt>Key</dt><dd>' + CH.esc(r.key) + '</dd><dt>flags</dt><dd>' + (r.flags.length ? r.flags.map(function (f) { return '<span class="pill warn">' + f + '</span>'; }).join(' ') : '无') + '</dd></dl>' +
+      '<div><div style="font-size:12px;color:var(--faint);margin-bottom:6px">raw JSON</div><div class="raw">' + CH.esc(JSON.stringify({ connector: r.channel, account: r.account, occurred_at: r.date + 'T00:00:00Z', amount: r.amount, currency: r.currency, transaction_id: 'txn-' + r.date, item: r.name, granularity: r.granularity, record_type: r.recordType }, null, 2)) + '</div></div>' +
+      '<div style="display:flex;gap:10px"><button class="btn primary" onclick="CH.toast(\'已加入推送预览（演示）\')">加入推送预览</button><button class="btn" id="drawer-close-2">关闭</button></div>';
+    document.body.classList.add('drawer-open');
+    var c2 = $('drawer-close-2');
+    if (c2) c2.onclick = closeDrawer;
+  }
+  function closeDrawer() { document.body.classList.remove('drawer-open'); }
+  function setVendor(key) {
+    state.vendor = key;
+    var slot = $('chip-vendor-slot');
+    slot.hidden = !key;
+    if (key) $('chip-vendor').textContent = (D.vendors.find(function (v) { return v.key === key; }) || {}).name || key;
+    switchView('records', '明细记录');
+    renderRecords();
+  }
+
+  // 初始化
+  fillKpis(); fillOverviewCharts(); renderRecent(); renderRecords(); renderReconcile(); renderTargets(); renderDeliveries();
+
+  // 导航
+  document.querySelectorAll('.nav-item').forEach(function (btn) {
+    btn.addEventListener('click', function () { switchView(btn.dataset.view, btn.dataset.title); });
+  });
+  // 日期预设
+  $('date-presets').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    this.querySelectorAll('button').forEach(function (x) { x.classList.remove('active'); });
+    b.classList.add('active');
+    CH.toast('已切换到「' + b.textContent + '」范围（演示）');
+  });
+  // 粒度
+  $('gran-seg').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    this.querySelectorAll('button').forEach(function (x) { x.classList.remove('active'); });
+    b.classList.add('active');
+    state.gran = b.dataset.gran;
+    document.querySelector('#overview-chips .chip b').textContent = state.gran;
+    renderRecords();
+    CH.toast('统计粒度切换为 ' + state.gran + '（DAY/MONTH 严格隔离）');
+  });
+  // 采集
+  $('btn-collect').addEventListener('click', function () {
+    var btn = this; btn.disabled = true; btn.textContent = '采集中…';
+    setTimeout(function () {
+      btn.disabled = false; btn.textContent = '⚡ 立即采集';
+      $('last-collect').textContent = new Date().toTimeString().slice(0, 8);
+      CH.toast('采集完成：新增 100 / 更新 18 / 跳过 2（演示）');
+    }, 1200);
+  });
+  $('btn-refresh').addEventListener('click', function () { CH.toast('已刷新（演示）'); });
+  // 下钻
+  $('chart-trend').addEventListener('click', function () { switchView('records', '明细记录'); CH.toast('已跳转到明细（演示：时间范围下钻）'); });
+  $('chart-donut').addEventListener('click', function () { switchView('records', '明细记录'); CH.toast('已下钻供应商明细（演示）'); });
+  $('donut-legend').addEventListener('click', function (e) {
+    var row = e.target.closest('[data-vendor]'); if (!row) return;
+    setVendor(row.dataset.vendor);
+  });
+  $('chart-accounts').addEventListener('click', function (e) {
+    var row = e.target.closest('.ch-hbar'); if (!row) return;
+    state.account = row.dataset.key;
+    switchView('records', '明细记录');
+    renderRecords();
+  });
+  document.querySelectorAll('.kpi').forEach(function (k) {
+    k.addEventListener('click', function () {
+      if (k.dataset.kpi === 'count') { switchView('records', '明细记录'); }
+      else { CH.toast('KPI 下钻：查看该金额构成的明细（演示）'); switchView('records', '明细记录'); }
+    });
+  });
+  $('btn-all-records').addEventListener('click', function () { switchView('records', '明细记录'); });
+  $('chip-vendor-x').addEventListener('click', function () { state.vendor = ''; $('chip-vendor-slot').hidden = true; renderRecords(); });
+  $('records-vendor-x').addEventListener('click', function () { state.vendor = ''; renderRecords(); });
+  $('records-account-x').addEventListener('click', function () { state.account = ''; renderRecords(); });
+  $('records-search').addEventListener('input', function () { state.search = this.value.trim(); renderRecords(); });
+  $('records-body').addEventListener('click', function (e) {
+    var tr = e.target.closest('tr'); if (!tr) return;
+    openDrawer(Number(tr.dataset.id));
+  });
+  $('recent-body').addEventListener('click', function (e) {
+    var tr = e.target.closest('tr'); if (!tr) return;
+    openDrawer(Number(tr.dataset.id));
+  });
+  $('drawer-close').addEventListener('click', closeDrawer);
+  $('drawer-mask').addEventListener('click', closeDrawer);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeDrawer(); });
+  // 对账行下钻
+  $('recon-body').addEventListener('click', function (e) {
+    var tr = e.target.closest('tr'); if (!tr) return;
+    state.account = tr.dataset.account; state.vendor = '';
+    switchView('records', '明细记录'); renderRecords();
+    CH.toast('已按账号 ' + state.account + ' 过滤明细（演示）');
+  });
+  // 设置子 tab
+  $('settings-tabs').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    this.querySelectorAll('button').forEach(function (x) { x.classList.remove('active'); });
+    b.classList.add('active');
+    $('settings-title').textContent = b.textContent;
+    CH.toast('切换到设置页签：' + b.textContent + '（演示）');
+  });
+  $('btn-export-csv').addEventListener('click', function () { CH.toast('已导出 CSV（演示）'); });
+  $('btn-prev').addEventListener('click', function () { CH.toast('上一页（演示）'); });
+  $('btn-next').addEventListener('click', function () { CH.toast('下一页（演示）'); });
+})();
+</script>
+</body>
+</html>

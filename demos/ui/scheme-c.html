@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方案 C · 大屏指挥中心 — CostHub</title>
+<style>
+  :root { --cyan: #35e0ff; --blue: #3b82f6; --purple: #a78bfa; --gold: #ffd166; --ok: #3ddc97; --red: #ff6b6b; --text: #e8f1ff; --soft: #9fb3d1; --faint: #63779a; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; color: var(--text); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: radial-gradient(1200px 700px at 15% -10%, #0e2a5a 0%, transparent 55%), radial-gradient(1000px 620px at 95% 15%, #2a175c 0%, transparent 55%), linear-gradient(160deg, #050b1a 0%, #071429 48%, #0a0f24 100%); min-height: 100vh; overflow: hidden; position: relative; }
+  body::before { content: ''; position: fixed; inset: 0; background-image: linear-gradient(rgba(120,170,255,.05) 1px, transparent 1px), linear-gradient(90deg, rgba(120,170,255,.05) 1px, transparent 1px); background-size: 44px 44px; pointer-events: none; }
+  .wall { position: relative; height: 100vh; padding: 18px 26px 22px; display: flex; flex-direction: column; gap: 14px; }
+  header { display: flex; align-items: center; gap: 16px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-size: 19px; font-weight: 700; letter-spacing: 1px; }
+  .brand .mark { width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(135deg, #35e0ff, #6b7bff); color: #041124; display: inline-flex; align-items: center; justify-content: center; font-size: 18px; box-shadow: 0 0 24px rgba(53,224,255,.4); }
+  .brand small { font-size: 11px; color: var(--soft); font-weight: 400; letter-spacing: 3px; margin-left: 6px; }
+  .live { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--soft); }
+  .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 0 rgba(61,220,151,.7); animation: pulse 1.8s infinite; }
+  @keyframes pulse { 70% { box-shadow: 0 0 0 9px rgba(61,220,151,0); } 100% { box-shadow: 0 0 0 0 rgba(61,220,151,0); } }
+  .clock { font-family: Consolas, monospace; font-size: 15px; color: var(--cyan); letter-spacing: .5px; }
+  .spacer { flex: 1; }
+  .w-btn { background: rgba(90,140,255,.1); border: 1px solid rgba(120,170,255,.28); color: var(--soft); padding: 6px 12px; border-radius: 8px; font-size: 12px; cursor: pointer; text-decoration: none; display: inline-block; }
+  .w-btn:hover { color: #fff; border-color: rgba(53,224,255,.6); }
+  .w-btn.active { color: var(--cyan); border-color: rgba(53,224,255,.65); background: rgba(53,224,255,.1); }
+  .kpi-row { display: grid; grid-template-columns: 1.3fr 1fr 1fr 1fr; gap: 14px; }
+  .glass { background: linear-gradient(160deg, rgba(22,40,78,.62), rgba(10,20,44,.55)); border: 1px solid rgba(90,140,255,.22); border-radius: 16px; box-shadow: 0 10px 40px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.05); padding: 14px 18px; position: relative; overflow: hidden; }
+  .glass::after { content: ''; position: absolute; top: 0; left: 12%; right: 12%; height: 1px; background: linear-gradient(90deg, transparent, rgba(53,224,255,.65), transparent); }
+  .k-label { font-size: 12px; color: var(--soft); letter-spacing: 1px; display: flex; justify-content: space-between; align-items: center; }
+  .k-value { font-family: Consolas, "DIN Alternate", monospace; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.5px; }
+  .kpi-main .k-value { font-size: 46px; line-height: 1.15; color: #fff; text-shadow: 0 0 26px rgba(53,224,255,.35); margin-top: 4px; }
+  .kpi-main .k-foot { font-size: 12px; color: var(--soft); margin-top: 2px; }
+  .kpi-sm .k-value { font-size: 30px; margin-top: 8px; }
+  .kpi-sm .k-value.cyan { color: var(--cyan); } .kpi-sm .k-value.gold { color: var(--gold); } .kpi-sm .k-value.purple { color: var(--purple); }
+  .k-foot { font-size: 11.5px; color: var(--faint); margin-top: 4px; }
+  .up { color: var(--ok); } .down { color: var(--red); }
+  .main-row { flex: 1; min-height: 0; display: grid; grid-template-columns: 2.1fr 1fr; gap: 14px; }
+  .panel-title { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text); font-weight: 600; letter-spacing: .5px; margin-bottom: 6px; }
+  .panel-title .sub { font-size: 11px; color: var(--faint); font-weight: 400; letter-spacing: 0; }
+  .panel-title .bar { width: 3px; height: 14px; border-radius: 2px; background: linear-gradient(180deg, var(--cyan), var(--blue)); box-shadow: 0 0 8px rgba(53,224,255,.6); }
+  .chart-big { height: calc(100% - 30px); display: flex; flex-direction: column; justify-content: center; }
+  .rot-tabs { display: inline-flex; gap: 4px; margin-left: auto; }
+  .rot-tabs button { background: transparent; border: 1px solid rgba(120,170,255,.25); color: var(--faint); font-size: 11px; padding: 3px 9px; border-radius: 999px; cursor: pointer; }
+  .rot-tabs button.active { color: var(--cyan); border-color: rgba(53,224,255,.55); background: rgba(53,224,255,.08); }
+  .side-col { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+  .side-col .glass { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  .donut-wrap { flex: 1; display: flex; gap: 10px; align-items: center; min-height: 0; }
+  .rank { flex: 1; display: flex; flex-direction: column; gap: 7px; font-size: 12px; min-width: 0; }
+  .rank-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; cursor: pointer; border-radius: 6px; }
+  .rank-row:hover { background: rgba(90,140,255,.09); }
+  .rank-row .no { width: 18px; font-family: Consolas, monospace; color: var(--faint); font-size: 11px; }
+  .rank-row .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
+  .rank-row .val { font-family: Consolas, monospace; color: var(--text); font-variant-numeric: tabular-nums; }
+  .bottom-row { display: grid; grid-template-columns: 1.15fr 1fr 1.1fr; gap: 14px; height: 164px; }
+  .bottom-row .glass { overflow: hidden; }
+  .health-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 4px; }
+  .health-cell { background: rgba(8,16,36,.55); border: 1px solid rgba(90,140,255,.16); border-radius: 10px; padding: 8px 9px; }
+  .health-cell .hv { font-family: Consolas, monospace; font-size: 19px; font-weight: 700; }
+  .health-cell .hl { font-size: 10.5px; color: var(--faint); margin-top: 1px; }
+  .ticker { display: flex; flex-direction: column; gap: 0; overflow: hidden; height: calc(100% - 28px); }
+  .ticker-item { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; padding: 7px 0; border-bottom: 1px dashed rgba(120,170,255,.14); animation: tickerIn .5s ease; }
+  @keyframes tickerIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  .ticker-item .dot { width: 6px; height: 6px; border-radius: 50%; margin-top: 5px; background: var(--cyan); flex-shrink: 0; }
+  .ticker-item .dot.ok { background: var(--ok); } .ticker-item .dot.warn { background: var(--gold); } .ticker-item .dot.bad { background: var(--red); }
+  .ticker-item .tx { color: var(--soft); line-height: 1.45; }
+  .ticker-item .tx b { color: var(--text); }
+  .ticker-item .tm { margin-left: auto; font-family: Consolas, monospace; font-size: 10.5px; color: var(--faint); white-space: nowrap; }
+  body.masked .amt { color: transparent !important; text-shadow: 0 0 12px rgba(200,220,255,.6); position: relative; }
+  body.masked .amt::after { content: '¥ ••••'; color: var(--soft); position: absolute; left: 0; top: 0; text-shadow: none; font-family: Consolas, monospace; font-size: .8em; }
+  .toast-c { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); background: rgba(10,22,48,.94); border: 1px solid rgba(53,224,255,.45); color: var(--cyan); padding: 9px 18px; border-radius: 999px; font-size: 12.5px; z-index: 99; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast-c.show { opacity: 1; }
+  @media (max-width: 1150px) {
+    body { overflow: auto; }
+    .wall { height: auto; min-height: 100vh; }
+    .kpi-row { grid-template-columns: 1fr 1fr; }
+    .main-row, .bottom-row { grid-template-columns: 1fr; height: auto; }
+    .chart-big { height: 240px; }
+    .bottom-row .glass { min-height: 150px; }
+  }
+</style>
+</head>
+<body>
+<div class="wall">
+  <header>
+    <div class="brand"><span class="mark">◈</span>CostHub 费用指挥中心<small>COST COMMAND CENTER</small></div>
+    <span class="live"><span class="pulse"></span>实时 · 最后采集 <span id="last-collect" style="font-family:Consolas,monospace">10:20:33</span></span>
+    <div class="spacer"></div>
+    <span class="clock" id="clock">--:--:--</span>
+    <button class="w-btn" id="btn-mask">脱敏模式</button>
+    <button class="w-btn active" id="btn-auto">自动轮播</button>
+    <button class="w-btn" id="btn-full">全屏</button>
+    <a class="w-btn" href="scheme-a.html">返回工作台</a>
+    <a class="w-btn" href="index.html">全部方案</a>
+  </header>
+
+  <div class="kpi-row">
+    <div class="glass kpi-main">
+      <div class="k-label">总消费（含税 · 基准币 CNY）<span style="font-size:10.5px;color:var(--faint);border:1px solid rgba(120,170,255,.28);padding:1px 8px;border-radius:999px">DAY · detail</span></div>
+      <div class="k-value amt" data-raw="12345.67">¥12,345.67</div>
+      <div class="k-foot"><span class="up">▲ 12.3%</span> 较上一周期 · 覆盖 4 个账号 · 5 个供应商</div>
+    </div>
+    <div class="glass kpi-sm">
+      <div class="k-label">不含税金额</div>
+      <div class="k-value cyan amt" data-raw="11220.12">¥11,220.12</div>
+      <div class="k-foot">按同一汇率折算</div>
+    </div>
+    <div class="glass kpi-sm">
+      <div class="k-label">记录数</div>
+      <div class="k-value purple">128</div>
+      <div class="k-foot">detail 明细 · 跳过 total 行</div>
+    </div>
+    <div class="glass kpi-sm">
+      <div class="k-label">异常待处理</div>
+      <div class="k-value gold">5</div>
+      <div class="k-foot" style="color:var(--gold)">1 尖峰 · 1 混币种 · 3 缺合计</div>
+    </div>
+  </div>
+
+  <div class="main-row">
+    <div class="glass">
+      <div class="panel-title"><span class="bar"></span>消费趋势<span class="sub" id="trend-sub">按天 · 2026-12-01 ~ 2026-12-15 · 基准币 CNY</span></div>
+      <div class="chart-big" id="chart-trend"></div>
+    </div>
+    <div class="side-col">
+      <div class="glass">
+        <div class="panel-title"><span class="bar"></span><span id="rot-title">供应商占比</span>
+          <span class="rot-tabs" id="rot-tabs">
+            <button data-dim="vendors" class="active">供应商</button>
+            <button data-dim="categories">分类</button>
+            <button data-dim="accounts">账号</button>
+          </span>
+        </div>
+        <div class="donut-wrap">
+          <div style="width:46%" id="chart-donut"></div>
+          <div class="rank" id="rank-list"></div>
+        </div>
+      </div>
+      <div class="glass">
+        <div class="panel-title"><span class="bar"></span>数据健康</div>
+        <div class="health-grid">
+          <div class="health-cell"><div class="hv" style="color:var(--ok)">12</div><div class="hl">对账一致</div></div>
+          <div class="health-cell"><div class="hv" style="color:var(--gold)">1</div><div class="hl">mismatch</div></div>
+          <div class="health-cell"><div class="hv" style="color:var(--gold)">2</div><div class="hl">missing_total</div></div>
+          <div class="health-cell"><div class="hv" style="color:var(--cyan)">3</div><div class="hl">投递成功</div></div>
+          <div class="health-cell"><div class="hv" style="color:var(--red)">1</div><div class="hl">投递失败</div></div>
+          <div class="health-cell"><div class="hv" style="color:var(--purple)">92</div><div class="hl">健康分</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="bottom-row">
+    <div class="glass">
+      <div class="panel-title"><span class="bar"></span>账号消费<span class="sub">点击筛选（演示）</span></div>
+      <div id="account-bars" style="font-size:12px"></div>
+    </div>
+    <div class="glass">
+      <div class="panel-title"><span class="bar"></span>最新动态<span class="sub">采集 / 异常 / 投递</span></div>
+      <div class="ticker" id="ticker"></div>
+    </div>
+    <div class="glass">
+      <div class="panel-title"><span class="bar"></span>投递状态<span class="sub">财务目标</span></div>
+      <div class="ticker" id="deliver-ticker"></div>
+    </div>
+  </div>
+</div>
+<div class="toast-c" id="wall-toast"></div>
+<script src="assets/mock.js"></script>
+<script>
+(function () {
+  var D = CH.DATA;
+  var state = { masked: false, auto: true, dim: 'vendors' };
+  var dims = {
+    vendors: { title: '供应商占比', rows: D.vendors, colors: ['#35e0ff', '#6b7bff', '#a78bfa', '#ffd166', '#3ddc97'] },
+    categories: { title: '费用分类占比', rows: D.categories, colors: ['#6b7bff', '#35e0ff', '#a78bfa', '#ffd166'] },
+    accounts: { title: '账号占比', rows: D.accounts, colors: ['#3ddc97', '#35e0ff', '#a78bfa', '#ffd166'] }
+  };
+  function $(id) { return document.getElementById(id); }
+  function toast(msg) {
+    var el = $('wall-toast'); el.textContent = msg; el.classList.add('show');
+    clearTimeout(toast._t); toast._t = setTimeout(function () { el.classList.remove('show'); }, 1800);
+  }
+  function tickClock() {
+    var d = new Date();
+    $('clock').textContent = d.toLocaleDateString('zh-CN') + ' ' + d.toTimeString().slice(0, 8);
+  }
+  function renderTrend() {
+    CH.lineChart($('chart-trend'), [{ values: D.trend, color: '#35e0ff', width: 2.4, areaOpacity: 0.34, dotR: 0 }], {
+      labels: D.trendLabels, height: 300, gridColor: 'rgba(110,160,255,.16)', labelColor: '#63779a', dotFill: '#0a1730'
+    });
+  }
+  function renderDim() {
+    var dim = dims[state.dim];
+    $('rot-title').textContent = dim.title;
+    var items = dim.rows.map(function (r, i) { return { name: r.name, value: r.value, color: dim.colors[i % dim.colors.length] }; });
+    var total = items.reduce(function (a, b) { return a + b.value; }, 0);
+    CH.donut($('chart-donut'), items, {
+      size: 168, width: 16, center: state.masked ? '¥ ••••' : CH.money(total), sub: dim.title,
+      textColor: '#e8f1ff', subColor: '#63779a', centerSize: 13
+    });
+    var max = Math.max.apply(null, items.map(function (i) { return i.value; }));
+    $('rank-list').innerHTML = items.map(function (it, i) {
+      var pct = Math.round(it.value / max * 100);
+      return '<div class="rank-row" data-name="' + CH.esc(it.name) + '"><span class="no">' + String(i + 1).padStart(2, '0') + '</span><span class="nm">' + CH.esc(it.name) + '</span>' +
+        '<span style="width:46px;height:4px;border-radius:9px;background:rgba(120,170,255,.16);overflow:hidden;flex-shrink:0"><i style="display:block;height:100%;width:' + pct + '%;background:' + it.color + '"></i></span>' +
+        '<span class="val amt" data-raw="' + it.value + '">' + (state.masked ? '¥ ****' : CH.money(it.value)) + '</span></div>';
+    }).join('');
+    document.querySelectorAll('#rot-tabs button').forEach(function (b) { b.classList.toggle('active', b.dataset.dim === state.dim); });
+  }
+  function renderAccounts() {
+    var max = Math.max.apply(null, D.accounts.map(function (a) { return a.value; }));
+    $('account-bars').innerHTML = D.accounts.map(function (a, i) {
+      var pct = Math.round(a.value / max * 100);
+      var colors = ['#3ddc97', '#35e0ff', '#a78bfa', '#ffd166'];
+      return '<div style="display:flex;align-items:center;gap:9px;padding:5px 0;cursor:pointer" class="wall-acct" data-name="' + a.name + '">' +
+        '<span style="width:56px;color:var(--soft);font-size:12px">' + a.name + '</span>' +
+        '<span style="flex:1;height:7px;border-radius:99px;background:rgba(120,170,255,.14);overflow:hidden"><i style="display:block;height:100%;width:' + pct + '%;border-radius:99px;background:' + colors[i % colors.length] + ';box-shadow:0 0 12px ' + colors[i % colors.length] + '66"></i></span>' +
+        '<span class="amt" data-raw="' + a.value + '" style="width:86px;text-align:right;font-family:Consolas,monospace;font-size:12px">' + (state.masked ? '¥ ****' : CH.money(a.value)) + '</span></div>';
+    }).join('');
+  }
+  function renderTickers() {
+    var events = [
+      { dot: 'ok', text: '<b>aliyun_bailian / prod</b> 采集完成 新增 100 更新 18', time: '10:20:33' },
+      { dot: 'warn', text: '<b>spike 异常</b> Excel/OpenAI 单笔 ¥500 超中位数 5 倍', time: '10:20:30' },
+      { dot: 'ok', text: '<b>演示个人账本</b> 投递成功 128 条', time: '10:24:03' },
+      { dot: 'bad', text: '<b>企业总账</b> 投递失败：连接超时（可重试）', time: '18:02:55' },
+      { dot: 'warn', text: '<b>对账 mismatch</b> demo-a 合计 50 vs 明细 30', time: '09:58:02' }
+    ];
+    $('ticker').innerHTML = events.map(function (e) {
+      return '<div class="ticker-item"><span class="dot ' + e.dot + '"></span><span class="tx">' + e.text + '</span><span class="tm">' + e.time + '</span></div>';
+    }).join('');
+    $('deliver-ticker').innerHTML = D.deliveries.slice(0, 4).map(function (d) {
+      return '<div class="ticker-item"><span class="dot ' + (d.status === 'ok' ? 'ok' : 'bad') + '"></span><span class="tx"><b>' + CH.esc(d.target) + '</b> · ' + d.integration + ' · ' + d.status + ' · ' + d.count + ' 条</span><span class="tm">' + d.time + '</span></div>';
+    }).join('');
+  }
+  function refreshAll() { renderDim(); renderAccounts(); renderTickers(); }
+  function setMasked(on) {
+    state.masked = on;
+    document.body.classList.toggle('masked', on);
+    $('btn-mask').classList.toggle('active', on);
+    $('btn-mask').textContent = on ? '脱敏已开' : '脱敏模式';
+    document.querySelectorAll('.amt').forEach(function (el) {
+      if (on) { el.textContent = '¥ ****'; }
+      else { el.textContent = CH.money(Number(el.dataset.raw || 0)); }
+    });
+    renderDim();
+    toast(on ? '已开启脱敏模式（金额显示为 ¥ ****）' : '已关闭脱敏模式');
+  }
+  function rotateNext() {
+    var order = ['vendors', 'categories', 'accounts'];
+    var i = order.indexOf(state.dim);
+    state.dim = order[(i + 1) % order.length];
+    renderDim();
+  }
+  var rotTimer = null;
+  function startRotate() {
+    if (rotTimer) clearInterval(rotTimer);
+    rotTimer = setInterval(function () { if (state.auto && !document.hidden) rotateNext(); }, 7000);
+  }
+  window.tickClock = tickClock;
+  tickClock(); setInterval(tickClock, 1000);
+  renderTrend(); refreshAll(); startRotate();
+
+  $('btn-mask').addEventListener('click', function () { setMasked(!state.masked); });
+  $('btn-auto').addEventListener('click', function () {
+    state.auto = !state.auto;
+    this.classList.toggle('active', state.auto);
+    toast(state.auto ? '自动轮播已开启（7 秒/维度）' : '自动轮播已暂停');
+  });
+  $('btn-full').addEventListener('click', function () {
+    if (document.fullscreenElement) { document.exitFullscreen(); }
+    else if (document.documentElement.requestFullscreen) { document.documentElement.requestFullscreen().catch(function () { toast('当前环境不支持全屏'); }); }
+    else { toast('当前环境不支持全屏'); }
+  });
+  $('rot-tabs').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    state.dim = b.dataset.dim; renderDim(); toast('已切换到「' + b.textContent + '」维度');
+  });
+  $('rank-list').addEventListener('click', function (e) {
+    var row = e.target.closest('.rank-row'); if (!row) return;
+    toast('下钻：' + row.dataset.name + ' 明细（演示）');
+  });
+  $('account-bars').addEventListener('click', function (e) {
+    var row = e.target.closest('.wall-acct'); if (!row) return;
+    toast('下钻：账号 ' + row.dataset.name + ' 明细（演示）');
+  });
+  document.addEventListener('fullscreenchange', function () {
+    $('btn-full').textContent = document.fullscreenElement ? '退出全屏' : '全屏';
+  });
+})();
+</script>
+</body>
+</html>
