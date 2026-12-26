@@ -1,220 +1,62 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CostHub 费用归集看板</title>
+<meta name="color-scheme" content="light dark">
+<title>CostHub · 费用工作台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%234f6ef7'/%3E%3Cpath d='M16 7l9 5.5v7L16 25l-9-5.5v-7L16 7z' fill='none' stroke='white' stroke-width='2'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/styles.css">
 </head>
-<body>
+<body class="is-gated">
 
-<div id="error-bar" class="error-bar" hidden role="alert">
-  <span class="error-bar__icon">!</span>
-  <span id="error-bar-text" class="error-bar__text"></span>
-  <button type="button" id="error-bar-close" class="error-bar__close" aria-label="关闭">×</button>
-</div>
-
-<div id="toast" class="toast" hidden role="status">
-  <span id="toast-text" class="toast__text"></span>
-</div>
-
-<header class="topbar">
-  <div class="topbar__inner">
-    <div class="topbar__brand">
-      <h1 class="topbar__title">CostHub 费用归集看板</h1>
-      <span class="topbar__sub">多数据源归集 · 标准化 · 对账归档 · 业务出口</span>
-    </div>
-    <div class="topbar__meta">
-      <span class="topbar__last-collect">最后采集：<span id="last-collect">读取中…</span></span>
-      <span class="topbar__spacer"></span>
-      <button type="button" id="btn-collect" class="btn btn--primary">立即采集</button>
-      <button type="button" id="btn-refresh" class="btn">刷新</button>
-      <span class="topbar__user" id="topbar-user" hidden>
-        <span class="topbar__username" id="topbar-username"></span>
-        <button type="button" id="btn-plugins" class="btn btn--sm">插件市场</button>
-        <button type="button" id="btn-settings" class="btn btn--sm">系统设置</button>
-        <button type="button" id="btn-logout" class="btn btn--sm">退出登录</button>
-      </span>
-    </div>
-  </div>
-</header>
-
-<main class="page">
-
-  <!-- 筛选区 -->
-  <section class="panel filters" aria-label="筛选条件">
-    <div class="filters__grid">
-      <div class="field">
-        <label class="field__label" for="granularity">粒度</label>
-        <select id="granularity" class="field__control">
-          <option value="DAY">按天 (DAY)</option>
-          <option value="MONTH">按月 (MONTH)</option>
-        </select>
-      </div>
-
-      <div class="field">
-        <label class="field__label" for="start-date">开始日期</label>
-        <input type="date" id="start-date" class="field__control">
-        <input type="month" id="start-month" class="field__control is-hidden">
-      </div>
-
-      <div class="field">
-        <label class="field__label" for="end-date">结束日期</label>
-        <input type="date" id="end-date" class="field__control">
-        <input type="month" id="end-month" class="field__control is-hidden">
-      </div>
-
-      <div class="field">
-        <label class="field__label" for="account">账号</label>
-        <select id="account" class="field__control">
-          <option value="">全部账号</option>
-        </select>
-      </div>
-
-      <div class="field">
-        <label class="field__label" for="vendor">供应商</label>
-        <select id="vendor" class="field__control">
-          <option value="">全部供应商</option>
-        </select>
-      </div>
-
-      <div class="field">
-        <label class="field__label" for="category">费用分类</label>
-        <select id="category" class="field__control">
-          <option value="">全部分类</option>
-        </select>
-      </div>
-
-      <div class="field field--action">
-        <button type="button" id="btn-query" class="btn btn--primary btn--block">查询</button>
-      </div>
-    </div>
-  </section>
-
-  <!-- KPI -->
-  <section class="kpi-grid" aria-label="关键指标">
-    <article class="kpi">
-      <div class="kpi__label">总消费（含税）</div>
-      <div class="kpi__value" id="kpi-total">¥0.00</div>
-    </article>
-    <article class="kpi">
-      <div class="kpi__label">不含税金额</div>
-      <div class="kpi__value" id="kpi-pretax">¥0.00</div>
-    </article>
-    <article class="kpi">
-      <div class="kpi__label">税额</div>
-      <div class="kpi__value" id="kpi-tax">¥0.00</div>
-    </article>
-    <article class="kpi">
-      <div class="kpi__label">记录数</div>
-      <div class="kpi__value" id="kpi-records">0</div>
-    </article>
-  </section>
-
-  <!-- 图表 -->
-  <section class="charts-grid" aria-label="图表">
-    <article class="panel chart-panel chart-panel--wide">
-      <header class="panel__head">
-        <h2 class="panel__title">消费趋势</h2>
-        <span class="panel__hint" id="trend-hint"></span>
-      </header>
-      <div class="chart" id="chart-line"></div>
-      <div class="chart-empty" id="empty-line" hidden>暂无数据</div>
-    </article>
-
-    <article class="panel chart-panel">
-      <header class="panel__head">
-        <h2 class="panel__title">供应商占比</h2>
-        <span class="panel__hint">Top 10</span>
-      </header>
-      <div class="chart" id="chart-pie"></div>
-      <div class="chart-empty" id="empty-pie" hidden>暂无数据</div>
-    </article>
-
-    <article class="panel chart-panel">
-      <header class="panel__head">
-        <h2 class="panel__title">账号消费</h2>
-      </header>
-      <div class="chart" id="chart-bar"></div>
-      <div class="chart-empty" id="empty-bar" hidden>暂无数据</div>
-    </article>
-  </section>
-
-  <!-- 明细 -->
-  <section class="panel table-panel" aria-label="明细记录">
-    <header class="panel__head">
-      <h2 class="panel__title">明细记录</h2>
-      <span class="panel__hint" id="table-count">0 条</span>
-    </header>
-    <div class="table-wrap">
-      <table class="table">
-        <thead>
-          <tr>
-            <th>日期</th>
-            <th>数据口径</th>
-            <th>渠道</th>
-            <th>账号</th>
-            <th>Key</th>
-            <th>业务类型</th>
-            <th>名称</th>
-            <th class="num">金额</th>
-            <th class="num">折算金额</th>
-            <th class="num">税</th>
-          </tr>
-        </thead>
-        <tbody id="table-body"></tbody>
-      </table>
-    </div>
-    <div class="empty-state" id="table-empty" hidden>暂无记录</div>
-
-    <footer class="pager">
-      <label class="pager__size">
-        每页
-        <select id="page-size" class="field__control field__control--inline">
-          <option value="50">50</option>
-          <option value="100" selected>100</option>
-          <option value="200">200</option>
-          <option value="500">500</option>
-        </select>
-        条
-      </label>
-      <div class="pager__nav">
-        <button type="button" id="btn-prev" class="btn btn--sm">上一页</button>
-        <span class="pager__info" id="page-info">第 0-0 条 / 共 0 条</span>
-        <button type="button" id="btn-next" class="btn btn--sm">下一页</button>
-      </div>
-    </footer>
-  </section>
-
-  <!-- 导出 -->
-  <section class="panel export-panel" aria-label="导出与推送">
-    <header class="panel__head">
-      <h2 class="panel__title">导出与业务出口</h2>
-    </header>
-    <div class="export-panel__body">
-      <div class="export-actions">
-        <button type="button" id="btn-export" class="btn btn--primary">导出 CSV</button>
-        <select id="push-sink" class="field__control field__control--inline" aria-label="业务出口"></select>
-        <button type="button" id="btn-push" class="btn">推送到业务出口</button>
-      </div>
-      <p class="export-panel__hint" id="push-hint">推送目标：—</p>
-    </div>
-  </section>
-
-</main>
+<svg class="svg-sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-logo" viewBox="0 0 24 24"><path d="M12 3 4.5 7.5v9L12 21l7.5-4.5v-9L12 3Z"/><path d="m8.5 11 2.3 2.3 4.7-4.7"/></symbol>
+  <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/></symbol>
+  <symbol id="i-records" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></symbol>
+  <symbol id="i-reconcile" viewBox="0 0 24 24"><path d="M12 3v18M5 7h14M6 7l-3 6h6L6 7Zm12 0-3 6h6l-3-6ZM7 21h10"/></symbol>
+  <symbol id="i-archives" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10h14V9M9 13h6"/></symbol>
+  <symbol id="i-targets" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
+  <symbol id="i-deliveries" viewBox="0 0 24 24"><path d="M12 16V4M7.5 8.5 12 4l4.5 4.5M4 15v4.5h16V15"/></symbol>
+  <symbol id="i-plugins" viewBox="0 0 24 24"><path d="M9 3.5v4H5a1.5 1.5 0 0 0-1.5 1.5v4H7a2 2 0 1 1 0 4H3.5v3A1.5 1.5 0 0 0 5 21.5h4V19a2 2 0 1 1 4 0v2.5h4a1.5 1.5 0 0 0 1.5-1.5v-4H20a2 2 0 1 0 0-4h-1.5v-4A1.5 1.5 0 0 0 17 6.5h-4v-3a2 2 0 1 0-4 0Z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21h-4v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H3v-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.5V3h4v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.5 1h.1v4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-collapse" viewBox="0 0 24 24"><path d="m14 7-5 5 5 5M20 7l-5 5 5 5"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M2.5 12h2M19.5 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12L13 2Z"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 11 12 15.5 16.5 11M4 19.5h16"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="m21 3-9.5 18-2.3-7.2L2 11.5 21 3ZM9.2 13.8 21 3"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5"/></symbol>
+  <symbol id="i-columns" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3ZM13.5 7.5l3 3"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H5v16h5M14 8l4 4-4 4M8 12h10"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m4.5 12.5 5 5L19.5 6.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3ZM12 9v5M12 17v.5"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5Z"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16 7l2.5 2.5M18.5 4.5 21 7"/></symbol>
+</svg>
 
 <!-- 首次初始化 / 登录 -->
 <div id="auth-gate" class="auth-gate" hidden>
   <div class="auth-card">
     <div class="auth-card__brand">
-      <div class="auth-card__logo">CH</div>
-      <h2 class="auth-card__title">CostHub 费用归集看板</h2>
-      <p class="auth-card__sub">多数据源归集 · 标准化 · 对账归档 · 业务出口</p>
+      <div class="auth-card__logo"><svg class="icon"><use href="#i-logo"></use></svg></div>
+      <div>
+        <h1 class="auth-card__title">CostHub 费用工作台</h1>
+        <p class="auth-card__sub">多数据源归集 · 标准化 · 对账归档 · 业务出口</p>
+      </div>
     </div>
 
     <form id="setup-form" class="auth-form" hidden novalidate>
-      <h3 class="auth-form__title">初始化系统 · 创建管理员账户</h3>
-      <p class="auth-form__hint">首次部署需要先创建管理员账户，创建后自动登录并进入看板。</p>
+      <h2 class="auth-form__title">初始化系统 · 创建管理员账户</h2>
+      <p class="auth-form__hint">首次部署需要先创建管理员账户，创建后自动登录并进入工作台。</p>
       <label class="auth-field">
         <span class="auth-field__label">管理员用户名</span>
         <input class="field__control" id="setup-username" autocomplete="username" placeholder="3~32 位，如 admin" required>
@@ -232,7 +74,7 @@
     </form>
 
     <form id="login-form" class="auth-form" hidden novalidate>
-      <h3 class="auth-form__title">管理员登录</h3>
+      <h2 class="auth-form__title">管理员登录</h2>
       <p class="auth-form__hint">请输入管理员账户的用户名和密码。</p>
       <label class="auth-field">
         <span class="auth-field__label">用户名</span>
@@ -248,471 +90,1031 @@
   </div>
 </div>
 
-<!-- 系统设置 -->
-<div id="settings-modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="settings-title">
-  <div class="modal__mask" id="settings-mask"></div>
-  <div class="modal__dialog">
-    <header class="modal__head">
-      <div>
-        <h2 class="modal__title" id="settings-title">系统设置</h2>
-        <p class="modal__sub" id="settings-sub">可视化修改采集参数、账号与业务出口</p>
+<div id="error-bar" class="error-bar" hidden role="alert">
+  <span class="error-bar__icon"><svg class="icon"><use href="#i-alert"></use></svg></span>
+  <span id="error-bar-text" class="error-bar__text"></span>
+  <button type="button" id="error-bar-close" class="error-bar__close" aria-label="关闭">×</button>
+</div>
+
+<div id="toast" class="toast" hidden role="status">
+  <span id="toast-text" class="toast__text"></span>
+</div>
+
+<div class="app" id="app-shell">
+  <aside class="sidebar" id="sidebar" aria-label="主导航">
+    <div class="brand">
+      <span class="brand-mark"><svg class="icon"><use href="#i-logo"></use></svg></span>
+      <span class="brand-text">CostHub</span>
+      <button type="button" class="icon-btn brand-collapse" id="btn-sidebar-collapse" title="折叠侧边栏" aria-label="折叠侧边栏">
+        <svg class="icon"><use href="#i-collapse"></use></svg>
+      </button>
+    </div>
+
+    <div class="nav-label">工作台</div>
+    <a class="nav-item active" href="#/overview" data-view="overview" title="总览">
+      <span class="ico"><svg class="icon"><use href="#i-overview"></use></svg></span><span class="label">总览</span>
+    </a>
+    <a class="nav-item" href="#/records" data-view="records" title="明细记录">
+      <span class="ico"><svg class="icon"><use href="#i-records"></use></svg></span><span class="label">明细记录</span>
+    </a>
+    <a class="nav-item" href="#/reconcile" data-view="reconcile" title="对账与异常">
+      <span class="ico"><svg class="icon"><use href="#i-reconcile"></use></svg></span><span class="label">对账与异常</span>
+      <span class="badge warn" id="nav-recon-badge" hidden>0</span>
+    </a>
+    <a class="nav-item" href="#/archives" data-view="archives" title="账单归档">
+      <span class="ico"><svg class="icon"><use href="#i-archives"></use></svg></span><span class="label">账单归档</span>
+    </a>
+    <div class="nav-label">分发</div>
+    <a class="nav-item" href="#/targets" data-view="targets" title="财务目标">
+      <span class="ico"><svg class="icon"><use href="#i-targets"></use></svg></span><span class="label">财务目标</span>
+    </a>
+    <a class="nav-item" href="#/deliveries" data-view="deliveries" title="投递记录">
+      <span class="ico"><svg class="icon"><use href="#i-deliveries"></use></svg></span><span class="label">投递记录</span>
+    </a>
+    <div class="nav-label">配置</div>
+    <a class="nav-item" href="#/plugins" data-view="plugins" title="插件市场">
+      <span class="ico"><svg class="icon"><use href="#i-plugins"></use></svg></span><span class="label">插件市场</span>
+    </a>
+    <a class="nav-item" href="#/settings" data-view="settings" title="系统设置">
+      <span class="ico"><svg class="icon"><use href="#i-settings"></use></svg></span><span class="label">系统设置</span>
+    </a>
+
+    <div class="side-user">
+      <span class="avatar" id="sidebar-avatar">AD</span>
+      <div class="side-user__meta">
+        <b id="sidebar-username">admin</b>
+        <small id="sidebar-role">管理员</small>
       </div>
-      <button type="button" class="modal__close" id="settings-close" aria-label="关闭">×</button>
+      <button type="button" class="icon-btn" id="btn-theme" title="切换明暗主题" aria-label="切换明暗主题">
+        <svg class="icon"><use href="#i-moon"></use></svg>
+      </button>
+      <button type="button" class="icon-btn" id="btn-logout" title="退出登录" aria-label="退出登录">
+        <svg class="icon"><use href="#i-logout"></use></svg>
+      </button>
+    </div>
+  </aside>
+  <div class="sidebar-mask" id="sidebar-mask"></div>
+
+  <div class="main">
+    <header class="topbar">
+      <button type="button" class="icon-btn topbar__menu" id="btn-menu" title="打开导航" aria-label="打开导航">
+        <svg class="icon"><use href="#i-menu"></use></svg>
+      </button>
+      <div class="topbar__heading">
+        <h1 id="page-title">总览</h1>
+        <div class="crumbs">工作台 / <span id="crumb">总览</span></div>
+      </div>
+      <div class="spacer"></div>
+
+      <div class="seg" id="date-presets" aria-label="日期范围">
+        <button type="button" data-preset="7d">近 7 天</button>
+        <button type="button" data-preset="30d" class="active">近 30 天</button>
+        <button type="button" data-preset="month">本月</button>
+        <button type="button" data-preset="custom">自定义</button>
+      </div>
+      <div class="custom-range" id="custom-range" hidden>
+        <input class="field__control field__control--compact" type="date" id="start-date" aria-label="开始日期">
+        <input class="field__control field__control--compact" type="date" id="end-date" aria-label="结束日期">
+        <input class="field__control field__control--compact is-hidden" type="month" id="start-month" aria-label="开始月份">
+        <input class="field__control field__control--compact is-hidden" type="month" id="end-month" aria-label="结束月份">
+      </div>
+      <div class="seg" id="gran-seg" aria-label="统计粒度">
+        <button type="button" data-gran="DAY" class="active">按天 DAY</button>
+        <button type="button" data-gran="MONTH">按月 MONTH</button>
+      </div>
+      <span class="last-collect">最后采集 <b id="last-collect">—</b></span>
+      <button type="button" class="btn btn--primary" id="btn-collect">
+        <svg class="icon"><use href="#i-bolt"></use></svg><span>立即采集</span>
+      </button>
+      <button type="button" class="btn" id="btn-refresh">
+        <svg class="icon"><use href="#i-refresh"></use></svg><span>刷新</span>
+      </button>
     </header>
 
-    <div class="settings">
-      <nav class="settings__nav" id="settings-tabs" aria-label="设置分类">
-        <button type="button" class="settings__tab is-active" data-tab="config">采集与存储</button>
-        <button type="button" class="settings__tab" data-tab="accounts">账号</button>
-        <button type="button" class="settings__tab" data-tab="targets">财务目标</button>
-        <button type="button" class="settings__tab" data-tab="integrations">业务出口</button>
-        <button type="button" class="settings__tab" data-tab="security">安全</button>
-      </nav>
+    <main class="content" id="content">
+      <section class="filterbar" id="data-filterbar" aria-label="明细筛选">
+        <div class="filter-selects">
+          <label class="filter-field">
+            <span>账号</span>
+            <select class="field__control field__control--compact" id="filter-account">
+              <option value="">全部账号</option>
+            </select>
+          </label>
+          <label class="filter-field">
+            <span>供应商</span>
+            <select class="field__control field__control--compact" id="filter-vendor">
+              <option value="">全部供应商</option>
+            </select>
+          </label>
+          <label class="filter-field">
+            <span>分类</span>
+            <select class="field__control field__control--compact" id="filter-category">
+              <option value="">全部分类</option>
+            </select>
+          </label>
+          <button type="button" class="btn btn--sm btn--ghost" id="btn-clear-filters">清空筛选</button>
+        </div>
+        <div class="chips" id="filter-chips"></div>
+      </section>
 
-      <div class="settings__body">
+      <!-- ================= 总览 ================= -->
+      <section class="view active" id="view-overview" data-view="overview">
+        <div class="scope-bar">
+          <span class="pill info" id="overview-scope-pill">detail · DAY</span>
+          <span class="scope-bar__text" id="overview-scope-text">正在读取口径…</span>
+        </div>
+
+        <div class="kpi-grid">
+          <article class="kpi" data-kpi="total" tabindex="0" role="button" title="点击查看明细">
+            <div class="kpi-label"><span>总消费（含税）</span><span class="pill info" id="kpi-total-pill">detail · DAY</span></div>
+            <div class="kpi-value" id="kpi-total">¥0.00</div>
+            <div class="kpi-foot"><span class="delta" id="delta-total">—</span><span>较上期</span><span class="kpi-spark" id="spark-total"></span></div>
+          </article>
+          <article class="kpi" data-kpi="pretax" tabindex="0" role="button" title="点击查看明细">
+            <div class="kpi-label"><span>不含税金额</span><span class="pill" id="kpi-pretax-pill">detail</span></div>
+            <div class="kpi-value" id="kpi-pretax">¥0.00</div>
+            <div class="kpi-foot"><span class="delta" id="delta-pretax">—</span><span>较上期 · 按同一汇率折算</span></div>
+          </article>
+          <article class="kpi" data-kpi="tax" tabindex="0" role="button" title="点击查看明细">
+            <div class="kpi-label"><span>税额</span><span class="pill" id="kpi-tax-pill">detail</span></div>
+            <div class="kpi-value" id="kpi-tax">¥0.00</div>
+            <div class="kpi-foot"><span class="delta" id="delta-tax">—</span><span>较上期 · 仅统计明细行</span></div>
+          </article>
+          <article class="kpi" data-kpi="count" tabindex="0" role="button" title="点击查看明细">
+            <div class="kpi-label"><span>记录数</span><span class="pill" id="kpi-count-pill">detail</span></div>
+            <div class="kpi-value" id="kpi-count">0</div>
+            <div class="kpi-foot"><span class="delta" id="delta-count">—</span><span id="kpi-accounts-text">共 0 个账号</span></div>
+          </article>
+        </div>
+
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>消费趋势</h2>
+              <span class="hint" id="trend-hint">按天 · 基准币 CNY · 点击数据点查看明细</span>
+            </div>
+            <div class="panel-actions">
+              <label class="switch"><input type="checkbox" id="chk-compare" checked><span>对比上期</span></label>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div class="chart" id="chart-trend"></div>
+            <div class="chart-empty" id="empty-trend" hidden>暂无趋势数据</div>
+            <div class="chart-fallback" id="fallback-trend" hidden></div>
+          </div>
+        </article>
+
+        <div class="grid-2-eq">
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>供应商占比</h2>
+                <span class="hint">点击扇区或图例查看明细</span>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="donut-layout">
+                <div class="chart chart--donut" id="chart-donut"></div>
+                <div class="legend" id="donut-legend"></div>
+              </div>
+              <div class="chart-empty" id="empty-donut" hidden>暂无供应商数据</div>
+              <div class="chart-fallback" id="fallback-donut" hidden></div>
+            </div>
+          </article>
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>账号消费</h2>
+                <span class="hint">点击账号条形查看明细</span>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="chart chart--bar" id="chart-accounts"></div>
+              <div class="chart-empty" id="empty-accounts" hidden>暂无账号数据</div>
+              <div class="chart-fallback" id="fallback-accounts" hidden></div>
+            </div>
+          </article>
+        </div>
+
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>最近明细</h2>
+              <span class="hint" id="recent-hint">最近 5 条 detail</span>
+            </div>
+            <button type="button" class="btn btn--sm" id="btn-all-records">查看全部明细 →</button>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>日期</th><th>供应商</th><th>账号</th><th>名称</th>
+                  <th class="num">原币金额</th><th class="num">折算金额</th><th>口径</th>
+                </tr>
+              </thead>
+              <tbody id="recent-body"></tbody>
+            </table>
+          </div>
+          <div class="empty" id="recent-empty" hidden>暂无明细数据</div>
+        </article>
+      </section>
+
+      <!-- ================= 明细 ================= -->
+      <section class="view" id="view-records" data-view="records">
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>明细记录 <span class="hint" id="records-count">0 条</span></h2>
+              <div class="hint" id="records-scope-hint">口径读取中…</div>
+            </div>
+            <div class="panel-actions records-toolbar">
+              <label class="search-box">
+                <svg class="icon"><use href="#i-search"></use></svg>
+                <input id="records-search" placeholder="搜索当前页：名称 / 账号 / Key…">
+              </label>
+              <div class="popover-wrap">
+                <button type="button" class="btn btn--sm" id="btn-columns">
+                  <svg class="icon"><use href="#i-columns"></use></svg><span>显示列</span>
+                </button>
+                <div class="popover" id="columns-menu" hidden></div>
+              </div>
+              <button type="button" class="btn btn--sm" id="btn-export-csv">
+                <svg class="icon"><use href="#i-download"></use></svg><span>导出 CSV</span>
+              </button>
+              <button type="button" class="btn btn--sm btn--primary" id="btn-open-push">
+                <svg class="icon"><use href="#i-send"></use></svg><span>推送到出口</span>
+              </button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="table records-table">
+              <thead><tr id="records-head"></tr></thead>
+              <tbody id="records-body"></tbody>
+            </table>
+          </div>
+          <div class="empty" id="records-empty" hidden>暂无记录</div>
+          <footer class="pager">
+            <label class="pager__size">
+              每页
+              <select id="page-size" class="field__control field__control--inline">
+                <option value="50">50</option>
+                <option value="100" selected>100</option>
+                <option value="200">200</option>
+                <option value="500">500</option>
+              </select>
+              条
+            </label>
+            <div class="pager__nav">
+              <button type="button" id="btn-prev" class="btn btn--sm">上一页</button>
+              <span class="pager__info" id="page-info">第 0-0 条 / 共 0 条</span>
+              <button type="button" id="btn-next" class="btn btn--sm">下一页</button>
+            </div>
+          </footer>
+        </article>
+      </section>
+
+      <!-- ================= 对账与异常 ================= -->
+      <section class="view" id="view-reconcile" data-view="reconcile">
+        <div class="kpi-grid">
+          <div class="kpi kpi--static">
+            <div class="kpi-label">核对通过</div>
+            <div class="kpi-value kpi-value--ok" id="recon-kpi-ok">0</div>
+            <div class="kpi-foot">同粒度 detail vs total 一致</div>
+          </div>
+          <div class="kpi kpi--static">
+            <div class="kpi-label">不一致 mismatch</div>
+            <div class="kpi-value kpi-value--warn" id="recon-kpi-mismatch">0</div>
+            <div class="kpi-foot">合计与明细差额超过容差</div>
+          </div>
+          <div class="kpi kpi--static">
+            <div class="kpi-label">缺合计行 missing_total</div>
+            <div class="kpi-value kpi-value--warn" id="recon-kpi-missing">0</div>
+            <div class="kpi-foot">只有明细，无法对账</div>
+          </div>
+          <div class="kpi kpi--static">
+            <div class="kpi-label">异常记录</div>
+            <div class="kpi-value" id="recon-kpi-anomalies">0</div>
+            <div class="kpi-foot">spike / 混币种 / 缺币种等</div>
+          </div>
+        </div>
+
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>对账结果</h2>
+              <span class="hint">点击行跳转到对应账号与周期的明细</span>
+            </div>
+            <div class="seg" id="recon-filter" aria-label="对账状态筛选">
+              <button type="button" data-status="all" class="active">全部</button>
+              <button type="button" data-status="ok">一致</button>
+              <button type="button" data-status="mismatch">不一致</button>
+              <button type="button" data-status="missing_total">缺合计行</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>账号</th><th>来源</th><th>周期</th><th>粒度</th>
+                  <th class="num">合计</th><th class="num">明细</th><th class="num">差额</th>
+                  <th>状态</th><th>说明</th>
+                </tr>
+              </thead>
+              <tbody id="recon-body"></tbody>
+            </table>
+          </div>
+          <div class="empty" id="recon-empty" hidden>暂无对账结果（先执行一次采集）</div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>异常检测</h2>
+              <span class="hint">点击行展开 payload；有账号/周期时可下钻明细</span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr><th>类型</th><th>级别</th><th>周期</th><th>账号</th><th>说明</th></tr>
+              </thead>
+              <tbody id="anomaly-body"></tbody>
+            </table>
+          </div>
+          <div class="empty" id="anomaly-empty" hidden>暂无异常记录</div>
+        </article>
+      </section>
+
+      <!-- ================= 账单归档 ================= -->
+      <section class="view" id="view-archives" data-view="archives">
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>账单归档</h2>
+              <span class="hint">原始账单与标准化结果按（周期, 粒度）留档，点击行查看详情</span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>来源</th><th>账号</th><th>周期</th><th>粒度</th><th>类型</th>
+                  <th class="num">条数</th><th class="num">折算金额</th><th>SHA256</th><th>归档时间</th>
+                </tr>
+              </thead>
+              <tbody id="archives-body"></tbody>
+            </table>
+          </div>
+          <div class="empty" id="archives-empty" hidden>暂无归档记录</div>
+        </article>
+      </section>
+
+      <!-- ================= 财务目标 ================= -->
+      <section class="view" id="view-targets" data-view="targets">
+        <div class="panel" id="target-form-wrap" hidden>
+          <form id="target-form" class="settings-form" novalidate>
+            <div class="panel-head">
+              <div>
+                <h2 id="target-form-title">新增财务目标</h2>
+                <span class="hint">多实例下游出口，按 target_id 隔离幂等账本</span>
+              </div>
+              <div class="panel-actions">
+                <button type="button" class="btn btn--sm" id="btn-cancel-target">取消</button>
+                <button type="submit" class="btn btn--sm btn--primary" id="btn-save-target">保存财务目标</button>
+              </div>
+            </div>
+            <div class="panel-body form-body">
+              <div class="form-grid">
+                <label class="field">
+                  <span class="field__label">目标 id（唯一标识）</span>
+                  <input class="field__control" id="target-id" placeholder="如 kingdee_cn">
+                </label>
+                <label class="field">
+                  <span class="field__label">名称</span>
+                  <input class="field__control" id="target-name" placeholder="如 国内主体-金蝶凭证">
+                </label>
+                <label class="field">
+                  <span class="field__label">业务出口</span>
+                  <select class="field__control" id="target-integration"></select>
+                </label>
+                <label class="field field--check">
+                  <span class="field__label">启用</span>
+                  <input type="checkbox" id="target-enabled" checked>
+                </label>
+              </div>
+              <div class="settings-block">
+                <h3 class="subform__subtitle">筛选范围（scope）</h3>
+                <div class="form-grid">
+                  <label class="field">
+                    <span class="field__label">账号（逗号分隔，留空=全部）</span>
+                    <input class="field__control" id="target-scope-accounts" placeholder="prod, oa">
+                  </label>
+                  <label class="field">
+                    <span class="field__label">供应商（逗号分隔，留空=全部）</span>
+                    <input class="field__control" id="target-scope-vendors" placeholder="openai, aws">
+                  </label>
+                  <label class="field">
+                    <span class="field__label">费用分类（逗号分隔，留空=全部）</span>
+                    <input class="field__control" id="target-scope-categories" placeholder="ai_inference">
+                  </label>
+                  <label class="field">
+                    <span class="field__label">粒度</span>
+                    <select class="field__control" id="target-scope-granularity">
+                      <option value="">不限制（DAY/MONTH 分离输出）</option>
+                      <option value="DAY">按天 (DAY)</option>
+                      <option value="MONTH">按月 (MONTH)</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span class="field__label">记录类型</span>
+                    <select class="field__control" id="target-scope-record-type">
+                      <option value="detail">明细 (detail)</option>
+                      <option value="total">合计 (total)</option>
+                      <option value="all">全部 (detail + total)</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+              <div class="settings-block">
+                <h3 class="subform__subtitle">出口专属配置（按 config_schema 自动生成）</h3>
+                <div id="target-schema" class="form-grid schema-form"></div>
+              </div>
+              <div class="form-actions">
+                <span class="settings-form__hint" id="target-form-hint"></span>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>财务目标</h2>
+              <span class="hint" id="targets-hint">配置 targets.json 中的多实例财务出口目标。</span>
+            </div>
+            <div class="panel-actions">
+              <button type="button" class="btn btn--sm" id="btn-targets-go-deliveries">投递记录 →</button>
+              <button type="button" class="btn btn--sm" id="btn-refresh-targets">
+                <svg class="icon"><use href="#i-refresh"></use></svg><span>刷新</span>
+              </button>
+              <button type="button" class="btn btn--sm btn--primary" id="btn-add-target">
+                <svg class="icon"><use href="#i-plus"></use></svg><span>新增财务目标</span>
+              </button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr><th>目标</th><th>出口</th><th>范围</th><th>最近投递</th><th>状态</th><th>操作</th></tr>
+              </thead>
+              <tbody id="targets-body"></tbody>
+            </table>
+          </div>
+          <div class="empty" id="targets-empty" hidden>还没有财务目标，点上方「新增财务目标」添加。</div>
+        </article>
+      </section>
+
+      <!-- ================= 投递记录 ================= -->
+      <section class="view" id="view-deliveries" data-view="deliveries">
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>投递记录</h2>
+              <span class="hint" id="deliveries-hint">最近 100 条投递幂等账本日志</span>
+            </div>
+            <div class="panel-actions">
+              <button type="button" class="btn btn--sm" id="btn-refresh-deliveries">
+                <svg class="icon"><use href="#i-refresh"></use></svg><span>刷新</span>
+              </button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr><th>目标</th><th>出口</th><th>状态</th><th>去重键</th><th>投递时间</th><th>说明</th></tr>
+              </thead>
+              <tbody id="deliveries-body"></tbody>
+            </table>
+          </div>
+          <div class="empty" id="deliveries-empty" hidden>暂无投递记录</div>
+        </article>
+      </section>
+
+      <!-- ================= 插件市场 ================= -->
+      <section class="view" id="view-plugins" data-view="plugins">
+        <div class="seg seg--page" id="plugins-tabs" aria-label="插件市场分类">
+          <button type="button" data-plugin-tab="installed" class="active">已安装插件</button>
+          <button type="button" data-plugin-tab="marketplace">社区插件市场</button>
+          <button type="button" data-plugin-tab="upload">上传私有插件</button>
+        </div>
+
+        <section data-plugin-panel="installed">
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>已安装插件</h2>
+                <span class="hint" id="plugins-hint">内置插件随包提供；外部插件可启停、自检与卸载。</span>
+              </div>
+              <div class="panel-actions">
+                <select class="field__control field__control--compact" id="plugin-kind-filter" aria-label="插件类型">
+                  <option value="">全部插件</option>
+                  <option value="connector">数据源 (connector)</option>
+                  <option value="integration">财务出口 (integration)</option>
+                </select>
+                <button type="button" class="btn btn--sm" id="btn-refresh-plugins">
+                  <svg class="icon"><use href="#i-refresh"></use></svg><span>刷新已安装</span>
+                </button>
+              </div>
+            </div>
+            <div class="panel-body"><div id="installed-plugins-list" class="cards"></div></div>
+          </article>
+        </section>
+
+        <section data-plugin-panel="marketplace" hidden>
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>社区插件市场</h2>
+                <span class="hint" id="market-hint">按名称、作者或标签检索市场插件</span>
+              </div>
+              <div class="panel-actions">
+                <input class="field__control field__control--compact" id="market-q" placeholder="搜索名称、作者、标签…">
+                <select class="field__control field__control--compact" id="market-kind" aria-label="市场插件类型">
+                  <option value="">全部类型</option>
+                  <option value="connector">数据源 (connector)</option>
+                  <option value="integration">财务出口 (integration)</option>
+                </select>
+                <button type="button" class="btn btn--sm" id="btn-market-refresh">
+                  <svg class="icon"><use href="#i-refresh"></use></svg><span>刷新市场索引</span>
+                </button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div id="market-errors" class="check-results" hidden></div>
+              <div id="marketplace-list" class="cards"></div>
+            </div>
+          </article>
+        </section>
+
+        <section data-plugin-panel="upload" hidden>
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>上传企业自研 / 私有插件 ZIP</h2>
+                <span class="hint">上传前会校验 SHA256、ZipSlip、AST 导入边界与 API 版本。</span>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div id="plugin-dropzone" class="dropzone" tabindex="0" role="button" aria-label="选择或拖拽插件 ZIP">
+                <input type="file" id="plugin-file-input" accept=".zip,application/zip">
+                <svg class="icon icon--lg"><use href="#i-plugins"></use></svg>
+                <p class="dropzone__hint">拖拽 <code>.zip</code> 到此处，或点击选择文件（最大 10MB）</p>
+              </div>
+              <div class="form-actions">
+                <button type="button" class="btn btn--primary" id="btn-upload-plugin" disabled>上传并安装</button>
+                <span class="settings-form__hint" id="plugin-upload-hint">请选择 .zip 插件包</span>
+              </div>
+              <div class="settings-block">
+                <h3 class="subform__subtitle">安装校验日志</h3>
+                <div id="plugin-upload-log" class="check-results" hidden></div>
+              </div>
+              <p class="settings-form__hint">私有 ZIP 上传开关由 config.json 的 <code>plugins.allow_unverified_zip</code> 控制；生产环境建议优先使用带 SHA256 的市场索引。</p>
+            </div>
+          </article>
+        </section>
+      </section>
+
+      <!-- ================= 系统设置 ================= -->
+      <section class="view" id="view-settings" data-view="settings">
+        <div class="seg seg--page" id="settings-tabs" aria-label="设置分类">
+          <button type="button" data-tab="config" class="active">采集与存储</button>
+          <button type="button" data-tab="accounts">账号</button>
+          <button type="button" data-tab="targets" data-href="#/targets">财务目标</button>
+          <button type="button" data-tab="integrations">业务出口</button>
+          <button type="button" data-tab="security">安全</button>
+        </div>
+
         <!-- 采集与存储 -->
         <section class="settings__panel" data-panel="config">
           <form id="config-form" class="settings-form" novalidate>
-            <div class="form-grid">
-              <label class="field">
-                <span class="field__label">默认地域 (region)</span>
-                <input class="field__control" id="cfg-region" placeholder="cn-beijing">
-              </label>
-              <label class="field">
-                <span class="field__label">接入点 (endpoint，可选)</span>
-                <input class="field__control" id="cfg-endpoint" placeholder="留空使用默认接入点">
-              </label>
-              <label class="field">
-                <span class="field__label">语言 (locale)</span>
-                <input class="field__control" id="cfg-locale" placeholder="zh-CN">
-              </label>
-              <label class="field">
-                <span class="field__label">TopN 分组数 (1~20)</span>
-                <input class="field__control" id="cfg-top-num" type="number" min="1" max="20">
-              </label>
-              <label class="field">
-                <span class="field__label">默认采集粒度</span>
-                <select class="field__control" id="cfg-granularity">
-                  <option value="DAY">按天 (DAY)</option>
-                  <option value="MONTH">按月 (MONTH)</option>
-                </select>
-              </label>
-              <label class="field">
-                <span class="field__label">数据起始日 (data_start_date)</span>
-                <input class="field__control" id="cfg-data-start" type="date">
-              </label>
-              <label class="field">
-                <span class="field__label">单次最大跨度·天 (1~31)</span>
-                <input class="field__control" id="cfg-max-span-days" type="number" min="1" max="31">
-              </label>
-              <label class="field">
-                <span class="field__label">单次最大跨度·月 (1~12)</span>
-                <input class="field__control" id="cfg-max-span-months" type="number" min="1" max="12">
-              </label>
-              <label class="field">
-                <span class="field__label">明细下钻请求预算 (1~2000)</span>
-                <input class="field__control" id="cfg-max-drill-calls" type="number" min="1" max="2000">
-              </label>
-              <label class="field">
-                <span class="field__label">数据库路径 (db_path)</span>
-                <input class="field__control" id="cfg-db-path">
-              </label>
-              <label class="field">
-                <span class="field__label">账号文件 (accounts_file)</span>
-                <input class="field__control" id="cfg-accounts-file">
-              </label>
-              <label class="field">
-                <span class="field__label">监听地址 (server.host，重启生效)</span>
-                <input class="field__control" id="cfg-server-host">
-              </label>
-              <label class="field">
-                <span class="field__label">监听端口 (server.port，重启生效)</span>
-                <input class="field__control" id="cfg-server-port" type="number" min="1" max="65535">
-              </label>
-            </div>
-            <div class="field">
-              <span class="field__label">默认采集维度（可多选）</span>
-              <div class="checks" id="cfg-dimensions"></div>
-            </div>
-            <div class="settings-form__actions">
+            <div class="settings-panel__head">
+              <div>
+                <h2>采集与存储</h2>
+                <p class="hint">可视化修改采集参数、存储路径与默认口径（保存后立即生效，监听地址需重启）</p>
+              </div>
               <button type="submit" class="btn btn--primary" id="btn-save-config">保存采集配置</button>
-              <span class="settings-form__hint" id="cfg-path-hint"></span>
+            </div>
+            <div class="panel settings-card">
+              <div class="panel-body form-body">
+                <div class="settings-block">
+                  <h3 class="subform__subtitle">基础采集</h3>
+                  <div class="form-grid">
+                    <label class="field">
+                      <span class="field__label">默认地域 (region)</span>
+                      <input class="field__control" id="cfg-region" placeholder="cn-beijing">
+                    </label>
+                    <label class="field">
+                      <span class="field__label">接入点 (endpoint，可选)</span>
+                      <input class="field__control" id="cfg-endpoint" placeholder="留空使用默认接入点">
+                    </label>
+                    <label class="field">
+                      <span class="field__label">语言 (locale)</span>
+                      <input class="field__control" id="cfg-locale" placeholder="zh-CN">
+                    </label>
+                    <label class="field">
+                      <span class="field__label">TopN 分组数 (1~20)</span>
+                      <input class="field__control" id="cfg-top-num" type="number" min="1" max="20">
+                    </label>
+                    <label class="field">
+                      <span class="field__label">默认采集粒度</span>
+                      <select class="field__control" id="cfg-granularity">
+                        <option value="DAY">按天 (DAY)</option>
+                        <option value="MONTH">按月 (MONTH)</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span class="field__label">数据起始日 (data_start_date)</span>
+                      <input class="field__control" id="cfg-data-start" type="date">
+                    </label>
+                    <label class="field">
+                      <span class="field__label">单次最大跨度·天 (1~31)</span>
+                      <input class="field__control" id="cfg-max-span-days" type="number" min="1" max="31">
+                    </label>
+                    <label class="field">
+                      <span class="field__label">单次最大跨度·月 (1~12)</span>
+                      <input class="field__control" id="cfg-max-span-months" type="number" min="1" max="12">
+                    </label>
+                    <label class="field">
+                      <span class="field__label">明细下钻请求预算 (1~2000)</span>
+                      <input class="field__control" id="cfg-max-drill-calls" type="number" min="1" max="2000">
+                    </label>
+                    <label class="field">
+                      <span class="field__label">数据库路径 (db_path)</span>
+                      <input class="field__control" id="cfg-db-path">
+                    </label>
+                    <label class="field">
+                      <span class="field__label">账号文件 (accounts_file)</span>
+                      <input class="field__control" id="cfg-accounts-file">
+                    </label>
+                    <label class="field">
+                      <span class="field__label">监听地址 (server.host，重启生效)</span>
+                      <input class="field__control" id="cfg-server-host">
+                    </label>
+                    <label class="field">
+                      <span class="field__label">监听端口 (server.port，重启生效)</span>
+                      <input class="field__control" id="cfg-server-port" type="number" min="1" max="65535">
+                    </label>
+                  </div>
+                </div>
+                <div class="settings-block">
+                  <h3 class="subform__subtitle">默认采集维度（可多选）</h3>
+                  <div class="checks" id="cfg-dimensions"></div>
+                </div>
+                <div class="form-actions">
+                  <span class="settings-form__hint" id="cfg-path-hint"></span>
+                </div>
+              </div>
             </div>
           </form>
         </section>
 
         <!-- 账号 -->
         <section class="settings__panel" data-panel="accounts" hidden>
-          <div class="settings-toolbar">
-            <button type="button" class="btn btn--primary" id="btn-add-account">+ 新增账号</button>
-            <button type="button" class="btn" id="btn-check-accounts">检查凭证</button>
-            <span class="settings-form__hint" id="accounts-hint"></span>
+          <div class="settings-panel__head">
+            <div>
+              <h2>账号</h2>
+              <p class="hint" id="accounts-hint">维护数据源账号与凭证方式；敏感字段只显示掩码。</p>
+            </div>
+            <div class="panel-actions">
+              <button type="button" class="btn" id="btn-check-accounts">检查凭证</button>
+              <button type="button" class="btn btn--primary" id="btn-add-account">
+                <svg class="icon"><use href="#i-plus"></use></svg><span>新增账号</span>
+              </button>
+            </div>
           </div>
-          <div id="accounts-list" class="cards"></div>
           <div id="accounts-check" class="check-results" hidden></div>
+          <div id="accounts-list" class="cards"></div>
 
-          <form id="account-form" class="subform" hidden novalidate>
-            <h3 class="subform__title" id="account-form-title">新增账号</h3>
-            <div class="form-grid">
-              <label class="field">
-                <span class="field__label">账号名（唯一标识）</span>
-                <input class="field__control" id="acc-name" placeholder="如 prod">
-              </label>
-              <label class="field">
-                <span class="field__label">连接器</span>
-                <select class="field__control" id="acc-connector"></select>
-              </label>
-              <label class="field">
-                <span class="field__label">备注说明</span>
-                <input class="field__control" id="acc-description" placeholder="如 主账号 - 生产">
-              </label>
-              <label class="field">
-                <span class="field__label">地域 (region，可选)</span>
-                <input class="field__control" id="acc-region" placeholder="cn-beijing">
-              </label>
-              <label class="field">
-                <span class="field__label">凭证方式</span>
-                <select class="field__control" id="acc-mode">
-                  <option value="env">环境变量（推荐）</option>
-                  <option value="ak_env">AccessKey 环境变量</option>
-                  <option value="ak">直接填写 AccessKey（不推荐）</option>
-                  <option value="profile">aliyun CLI profile</option>
-                  <option value="ini">credentials.ini 文件</option>
-                  <option value="api_key">API Key</option>
-                  <option value="token">Token</option>
-                  <option value="none">暂不配置凭证</option>
-                </select>
-              </label>
+          <form id="account-form" class="panel settings-form subform" hidden novalidate>
+            <div class="panel-head">
+              <div>
+                <h2 id="account-form-title">新增账号</h2>
+                <span class="hint" id="account-form-hint">选择连接器与凭证方式；密钥仅保存在 accounts.json / 环境变量中</span>
+              </div>
+              <div class="panel-actions">
+                <button type="button" class="btn btn--sm" id="btn-cancel-account">取消</button>
+                <button type="submit" class="btn btn--sm btn--primary" id="btn-save-account">保存账号</button>
+              </div>
             </div>
-            <div class="form-grid" id="acc-mode-env">
-              <label class="field">
-                <span class="field__label">AK 环境变量名</span>
-                <input class="field__control" id="acc-ak-env" placeholder="ALIBABA_CLOUD_ACCESS_KEY_ID">
-              </label>
-              <label class="field">
-                <span class="field__label">SK 环境变量名</span>
-                <input class="field__control" id="acc-sk-env" placeholder="ALIBABA_CLOUD_ACCESS_KEY_SECRET">
-              </label>
-              <label class="field">
-                <span class="field__label">STS Token 环境变量名（可选）</span>
-                <input class="field__control" id="acc-token-env" placeholder="ALIBABA_CLOUD_SECURITY_TOKEN">
-              </label>
-              <p class="settings-form__hint">环境变量需存在于启动服务的进程环境中（由部署方 / 面板服务 env 注入）。</p>
-            </div>
-            <div class="form-grid" id="acc-mode-ak-env" hidden>
-              <label class="field">
-                <span class="field__label">AccessKey ID 环境变量名</span>
-                <input class="field__control" id="acc-ak-id-env" placeholder="AWS_ACCESS_KEY_ID">
-              </label>
-              <label class="field">
-                <span class="field__label">AccessKey Secret 环境变量名</span>
-                <input class="field__control" id="acc-ak-secret-env" placeholder="AWS_SECRET_ACCESS_KEY">
-              </label>
-              <label class="field">
-                <span class="field__label">Session Token 环境变量名（可选）</span>
-                <input class="field__control" id="acc-session-token-env" placeholder="AWS_SESSION_TOKEN">
-              </label>
-              <p class="settings-form__hint">环境变量需存在于启动服务的进程环境中；未显式指定时按连接器默认名提示。</p>
-            </div>
-            <div class="form-grid" id="acc-mode-ak" hidden>
-              <label class="field">
-                <span class="field__label">AccessKey ID</span>
-                <input class="field__control" id="acc-ak-id" autocomplete="off" placeholder="LTAI...">
-              </label>
-              <label class="field">
-                <span class="field__label">AccessKey Secret</span>
-                <input class="field__control" id="acc-ak-secret" type="password" autocomplete="new-password" placeholder="留空/保持掩码表示不修改">
-              </label>
-              <label class="field">
-                <span class="field__label">Security Token（STS，可选）</span>
-                <input class="field__control" id="acc-security-token" type="password" autocomplete="off">
-              </label>
-            </div>
-            <div class="form-grid" id="acc-mode-profile" hidden>
-              <label class="field">
-                <span class="field__label">profile 名称</span>
-                <input class="field__control" id="acc-profile" placeholder="bailian-billing">
-              </label>
-              <label class="field">
-                <span class="field__label">aliyun 配置文件路径（可选）</span>
-                <input class="field__control" id="acc-aliyun-config" placeholder="~/.aliyun/config.json">
-              </label>
-            </div>
-            <div class="form-grid" id="acc-mode-ini" hidden>
-              <label class="field">
-                <span class="field__label">credentials.ini 路径</span>
-                <input class="field__control" id="acc-credentials-file" placeholder="~/.alibabacloud/credentials.ini">
-              </label>
-              <label class="field">
-                <span class="field__label">profile 段名（可选）</span>
-                <input class="field__control" id="acc-profile-name" placeholder="default">
-              </label>
-            </div>
-            <div class="form-grid" id="acc-mode-apikey" hidden>
-              <label class="field">
-                <span class="field__label">API Key 环境变量名</span>
-                <input class="field__control" id="acc-api-key-env" placeholder="OPENAI_API_KEY">
-              </label>
-              <label class="field">
-                <span class="field__label">API Key（明文，可选）</span>
-                <input class="field__control" id="acc-api-key" type="password" autocomplete="off">
-              </label>
-            </div>
-            <div class="form-grid" id="acc-mode-token" hidden>
-              <label class="field">
-                <span class="field__label">Token 环境变量名</span>
-                <input class="field__control" id="acc-token-env-name" placeholder="MY_TOKEN">
-              </label>
-              <label class="field">
-                <span class="field__label">Token（明文，可选）</span>
-                <input class="field__control" id="acc-token-value" type="password" autocomplete="off">
-              </label>
-            </div>
-            <div class="settings-block">
-              <h4 class="subform__subtitle">连接器专属参数（按 config_schema 自动生成）</h4>
-              <div id="acc-schema" class="form-grid schema-form"></div>
+            <div class="panel-body form-body">
               <div class="form-grid">
                 <label class="field">
-                  <span class="field__label">账号默认采集粒度</span>
-                  <select class="field__control" id="acc-collect-granularity">
-                    <option value="">跟随全局默认</option>
-                    <option value="DAY">按天 (DAY)</option>
-                    <option value="MONTH">按月 (MONTH)</option>
+                  <span class="field__label">账号名（唯一标识）</span>
+                  <input class="field__control" id="acc-name" placeholder="如 prod">
+                </label>
+                <label class="field">
+                  <span class="field__label">连接器</span>
+                  <select class="field__control" id="acc-connector"></select>
+                </label>
+                <label class="field">
+                  <span class="field__label">备注说明</span>
+                  <input class="field__control" id="acc-description" placeholder="如 主账号 - 生产">
+                </label>
+                <label class="field">
+                  <span class="field__label">地域 (region，可选)</span>
+                  <input class="field__control" id="acc-region" placeholder="cn-beijing">
+                </label>
+                <label class="field">
+                  <span class="field__label">凭证方式</span>
+                  <select class="field__control" id="acc-mode">
+                    <option value="env">环境变量（推荐）</option>
+                    <option value="ak_env">AccessKey 环境变量</option>
+                    <option value="ak">直接填写 AccessKey（不推荐）</option>
+                    <option value="profile">aliyun CLI profile</option>
+                    <option value="ini">credentials.ini 文件</option>
+                    <option value="api_key">API Key</option>
+                    <option value="token">Token</option>
+                    <option value="none">暂不配置凭证</option>
                   </select>
                 </label>
               </div>
-              <div class="field">
-                <span class="field__label">账号默认采集维度（留空跟随连接器默认）</span>
-                <div class="checks" id="acc-collect-dimensions"></div>
+              <div class="form-grid credential-group" id="acc-mode-env">
+                <label class="field">
+                  <span class="field__label">AK 环境变量名</span>
+                  <input class="field__control" id="acc-ak-env" placeholder="ALIBABA_CLOUD_ACCESS_KEY_ID">
+                </label>
+                <label class="field">
+                  <span class="field__label">SK 环境变量名</span>
+                  <input class="field__control" id="acc-sk-env" placeholder="ALIBABA_CLOUD_ACCESS_KEY_SECRET">
+                </label>
+                <label class="field">
+                  <span class="field__label">STS Token 环境变量名（可选）</span>
+                  <input class="field__control" id="acc-token-env" placeholder="ALIBABA_CLOUD_SECURITY_TOKEN">
+                </label>
+                <p class="settings-form__hint">环境变量需存在于启动服务的进程环境中（由部署方 / 面板服务 env 注入）。</p>
               </div>
-            </div>
-            <div class="settings-form__actions">
-              <button type="submit" class="btn btn--primary" id="btn-save-account">保存账号</button>
-              <button type="button" class="btn" id="btn-cancel-account">取消</button>
-              <span class="settings-form__hint" id="account-form-hint"></span>
+              <div class="form-grid credential-group" id="acc-mode-ak-env" hidden>
+                <label class="field">
+                  <span class="field__label">AccessKey ID 环境变量名</span>
+                  <input class="field__control" id="acc-ak-id-env" placeholder="AWS_ACCESS_KEY_ID">
+                </label>
+                <label class="field">
+                  <span class="field__label">AccessKey Secret 环境变量名</span>
+                  <input class="field__control" id="acc-ak-secret-env" placeholder="AWS_SECRET_ACCESS_KEY">
+                </label>
+                <label class="field">
+                  <span class="field__label">Session Token 环境变量名（可选）</span>
+                  <input class="field__control" id="acc-session-token-env" placeholder="AWS_SESSION_TOKEN">
+                </label>
+                <p class="settings-form__hint">环境变量需存在于启动服务的进程环境中；未显式指定时按连接器默认名提示。</p>
+              </div>
+              <div class="form-grid credential-group" id="acc-mode-ak" hidden>
+                <label class="field">
+                  <span class="field__label">AccessKey ID</span>
+                  <input class="field__control" id="acc-ak-id" autocomplete="off" placeholder="LTAI...">
+                </label>
+                <label class="field">
+                  <span class="field__label">AccessKey Secret</span>
+                  <input class="field__control" id="acc-ak-secret" type="password" autocomplete="new-password" placeholder="留空/保持掩码表示不修改">
+                </label>
+                <label class="field">
+                  <span class="field__label">Security Token（STS，可选）</span>
+                  <input class="field__control" id="acc-security-token" type="password" autocomplete="off">
+                </label>
+              </div>
+              <div class="form-grid credential-group" id="acc-mode-profile" hidden>
+                <label class="field">
+                  <span class="field__label">profile 名称</span>
+                  <input class="field__control" id="acc-profile" placeholder="bailian-billing">
+                </label>
+                <label class="field">
+                  <span class="field__label">aliyun 配置文件路径（可选）</span>
+                  <input class="field__control" id="acc-aliyun-config" placeholder="~/.aliyun/config.json">
+                </label>
+              </div>
+              <div class="form-grid credential-group" id="acc-mode-ini" hidden>
+                <label class="field">
+                  <span class="field__label">credentials.ini 路径</span>
+                  <input class="field__control" id="acc-credentials-file" placeholder="~/.alibabacloud/credentials.ini">
+                </label>
+                <label class="field">
+                  <span class="field__label">profile 段名（可选）</span>
+                  <input class="field__control" id="acc-profile-name" placeholder="default">
+                </label>
+              </div>
+              <div class="form-grid credential-group" id="acc-mode-apikey" hidden>
+                <label class="field">
+                  <span class="field__label">API Key 环境变量名</span>
+                  <input class="field__control" id="acc-api-key-env" placeholder="OPENAI_API_KEY">
+                </label>
+                <label class="field">
+                  <span class="field__label">API Key（明文，可选）</span>
+                  <input class="field__control" id="acc-api-key" type="password" autocomplete="off">
+                </label>
+              </div>
+              <div class="form-grid credential-group" id="acc-mode-token" hidden>
+                <label class="field">
+                  <span class="field__label">Token 环境变量名</span>
+                  <input class="field__control" id="acc-token-env-name" placeholder="MY_TOKEN">
+                </label>
+                <label class="field">
+                  <span class="field__label">Token（明文，可选）</span>
+                  <input class="field__control" id="acc-token-value" type="password" autocomplete="off">
+                </label>
+              </div>
+              <div class="settings-block">
+                <h3 class="subform__subtitle">连接器专属参数（按 config_schema 自动生成）</h3>
+                <div id="acc-schema" class="form-grid schema-form"></div>
+                <div class="form-grid">
+                  <label class="field">
+                    <span class="field__label">账号默认采集粒度</span>
+                    <select class="field__control" id="acc-collect-granularity">
+                      <option value="">跟随全局默认</option>
+                      <option value="DAY">按天 (DAY)</option>
+                      <option value="MONTH">按月 (MONTH)</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="field">
+                  <span class="field__label">账号默认采集维度（留空跟随连接器默认）</span>
+                  <div class="checks" id="acc-collect-dimensions"></div>
+                </div>
+              </div>
             </div>
           </form>
-        </section>
-
-        <!-- 财务目标（多实例下游出口） -->
-        <section class="settings__panel" data-panel="targets" hidden>
-          <div class="settings-toolbar">
-            <button type="button" class="btn btn--primary" id="btn-add-target">+ 新增财务目标</button>
-            <button type="button" class="btn" id="btn-refresh-deliveries">刷新投递记录</button>
-            <span class="settings-form__hint" id="targets-hint">配置 targets.json 中的多实例财务出口目标（按目标隔离幂等账本）。</span>
-          </div>
-          <div id="targets-list" class="cards"></div>
-
-          <form id="target-form" class="subform" hidden novalidate>
-            <h3 class="subform__title" id="target-form-title">新增财务目标</h3>
-            <div class="form-grid">
-              <label class="field">
-                <span class="field__label">目标 id（唯一标识）</span>
-                <input class="field__control" id="target-id" placeholder="如 kingdee_cn">
-              </label>
-              <label class="field">
-                <span class="field__label">名称</span>
-                <input class="field__control" id="target-name" placeholder="如 国内主体-金蝶凭证">
-              </label>
-              <label class="field">
-                <span class="field__label">业务出口</span>
-                <select class="field__control" id="target-integration"></select>
-              </label>
-              <label class="field field--check">
-                <span class="field__label">启用</span>
-                <input type="checkbox" id="target-enabled" checked>
-              </label>
-            </div>
-            <div class="settings-block">
-              <h4 class="subform__subtitle">筛选范围（scope）</h4>
-              <div class="form-grid">
-                <label class="field">
-                  <span class="field__label">账号（逗号分隔，留空=全部）</span>
-                  <input class="field__control" id="target-scope-accounts" placeholder="prod, oa">
-                </label>
-                <label class="field">
-                  <span class="field__label">供应商（逗号分隔，留空=全部）</span>
-                  <input class="field__control" id="target-scope-vendors" placeholder="openai, aws">
-                </label>
-                <label class="field">
-                  <span class="field__label">费用分类（逗号分隔，留空=全部）</span>
-                  <input class="field__control" id="target-scope-categories" placeholder="ai_inference">
-                </label>
-                <label class="field">
-                  <span class="field__label">粒度</span>
-                  <select class="field__control" id="target-scope-granularity">
-                    <option value="">不限制（DAY/MONTH 分离输出）</option>
-                    <option value="DAY">按天 (DAY)</option>
-                    <option value="MONTH">按月 (MONTH)</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span class="field__label">记录类型</span>
-                  <select class="field__control" id="target-scope-record-type">
-                    <option value="detail">明细 (detail)</option>
-                    <option value="total">合计 (total)</option>
-                    <option value="all">全部 (detail + total)</option>
-                  </select>
-                </label>
-              </div>
-            </div>
-            <div class="settings-block">
-              <h4 class="subform__subtitle">出口专属配置（按 config_schema 自动生成）</h4>
-              <div id="target-schema" class="form-grid schema-form"></div>
-            </div>
-            <div class="settings-form__actions">
-              <button type="submit" class="btn btn--primary" id="btn-save-target">保存财务目标</button>
-              <button type="button" class="btn" id="btn-cancel-target">取消</button>
-              <span class="settings-form__hint" id="target-form-hint"></span>
-            </div>
-          </form>
-
-          <div class="settings-block">
-            <h4 class="subform__subtitle">投递记录</h4>
-            <div id="deliveries-list" class="check-results"></div>
-          </div>
         </section>
 
         <!-- 业务出口 -->
         <section class="settings__panel" data-panel="integrations" hidden>
-          <div class="settings-toolbar">
-            <button type="button" class="btn btn--primary" id="btn-add-integration">+ 编辑业务出口</button>
-            <span class="settings-form__hint" id="integrations-hint">业务出口用于把费用投递到外部系统（config.json → integrations）。</span>
+          <div class="settings-panel__head">
+            <div>
+              <h2>业务出口</h2>
+              <p class="hint" id="integrations-hint">业务出口用于把费用投递到外部系统（config.json → integrations）。</p>
+            </div>
+            <button type="button" class="btn btn--primary" id="btn-add-integration">
+              <svg class="icon"><use href="#i-plus"></use></svg><span>编辑业务出口</span>
+            </button>
           </div>
           <div id="integrations-list" class="cards"></div>
 
-          <form id="integration-form" class="subform" hidden novalidate>
-            <h3 class="subform__title" id="integration-form-title">编辑业务出口</h3>
-            <div class="form-grid">
-              <label class="field">
-                <span class="field__label">业务出口</span>
-                <select class="field__control" id="integration-name"></select>
-              </label>
-              <label class="field field--check">
-                <span class="field__label">启用</span>
-                <input type="checkbox" id="integration-enabled">
-              </label>
+          <form id="integration-form" class="panel settings-form subform" hidden novalidate>
+            <div class="panel-head">
+              <div>
+                <h2 id="integration-form-title">编辑业务出口</h2>
+                <span class="hint" id="integration-form-hint">敏感字段保持掩码表示不修改；清空表示移除</span>
+              </div>
+              <div class="panel-actions">
+                <button type="button" class="btn btn--sm" id="btn-cancel-integration">取消</button>
+                <button type="submit" class="btn btn--sm btn--primary" id="btn-save-integration">保存业务出口</button>
+              </div>
             </div>
-            <div id="integration-schema" class="form-grid schema-form"></div>
-            <div class="settings-form__actions">
-              <button type="submit" class="btn btn--primary" id="btn-save-integration">保存业务出口</button>
-              <button type="button" class="btn" id="btn-cancel-integration">取消</button>
-              <span class="settings-form__hint" id="integration-form-hint"></span>
+            <div class="panel-body form-body">
+              <div class="form-grid">
+                <label class="field">
+                  <span class="field__label">业务出口</span>
+                  <select class="field__control" id="integration-name"></select>
+                </label>
+                <label class="field field--check">
+                  <span class="field__label">启用</span>
+                  <input type="checkbox" id="integration-enabled">
+                </label>
+              </div>
+              <div id="integration-schema" class="form-grid schema-form"></div>
             </div>
           </form>
         </section>
 
         <!-- 安全 -->
         <section class="settings__panel" data-panel="security" hidden>
-          <div class="settings-block">
-            <h3 class="subform__title">当前管理员</h3>
-            <p class="settings-form__hint" id="security-user-info"></p>
+          <div class="settings-panel__head">
+            <div>
+              <h2>安全</h2>
+              <p class="hint">管理员账户与登录密码</p>
+            </div>
           </div>
-          <form id="pwd-form" class="subform" novalidate>
-            <h3 class="subform__title">修改登录密码</h3>
-            <div class="form-grid">
-              <label class="field">
-                <span class="field__label">原密码</span>
-                <input class="field__control" id="pwd-old" type="password" autocomplete="current-password" required>
-              </label>
-              <label class="field">
-                <span class="field__label">新密码（至少 8 位）</span>
-                <input class="field__control" id="pwd-new" type="password" autocomplete="new-password" required>
-              </label>
-              <label class="field">
-                <span class="field__label">确认新密码</span>
-                <input class="field__control" id="pwd-new2" type="password" autocomplete="new-password" required>
-              </label>
+          <div class="panel settings-card">
+            <div class="panel-body form-body">
+              <div class="settings-block">
+                <h3 class="subform__subtitle">当前管理员</h3>
+                <p class="settings-form__hint" id="security-user-info">—</p>
+              </div>
+              <form id="pwd-form" class="settings-form" novalidate>
+                <h3 class="subform__subtitle">修改登录密码</h3>
+                <div class="form-grid">
+                  <label class="field">
+                    <span class="field__label">原密码</span>
+                    <input class="field__control" id="pwd-old" type="password" autocomplete="current-password" required>
+                  </label>
+                  <label class="field">
+                    <span class="field__label">新密码（至少 8 位）</span>
+                    <input class="field__control" id="pwd-new" type="password" autocomplete="new-password" required>
+                  </label>
+                  <label class="field">
+                    <span class="field__label">确认新密码</span>
+                    <input class="field__control" id="pwd-new2" type="password" autocomplete="new-password" required>
+                  </label>
+                </div>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn--primary" id="btn-save-pwd">更新密码</button>
+                  <span class="settings-form__hint" id="pwd-hint"></span>
+                </div>
+              </form>
             </div>
-            <div class="settings-form__actions">
-              <button type="submit" class="btn btn--primary" id="btn-save-pwd">更新密码</button>
-              <span class="settings-form__hint" id="pwd-hint"></span>
-            </div>
-          </form>
+          </div>
         </section>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- 详情抽屉 -->
+<div class="drawer-mask" id="drawer-mask"></div>
+<aside class="drawer" id="drawer" aria-hidden="true" aria-labelledby="drawer-title">
+  <div class="drawer-head">
+    <div>
+      <h3 id="drawer-title">记录详情</h3>
+      <small id="drawer-sub"></small>
+    </div>
+    <button type="button" class="close-x" id="drawer-close" aria-label="关闭详情">×</button>
+  </div>
+  <div class="drawer-body" id="drawer-body"></div>
+</aside>
+
+<!-- 推送出口选择 -->
+<div id="push-dialog" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="push-dialog-title">
+  <div class="modal__mask" id="push-dialog-mask"></div>
+  <div class="modal__dialog modal__dialog--sm">
+    <header class="modal__head">
+      <div>
+        <h2 class="modal__title" id="push-dialog-title">推送到业务出口</h2>
+        <p class="modal__sub">按当前时序筛选与口径投递，接收方不会拿到 DAY + MONTH 混合数据</p>
+      </div>
+      <button type="button" class="modal__close" id="push-dialog-close" aria-label="关闭">×</button>
+    </header>
+    <div class="modal__body">
+      <label class="field">
+        <span class="field__label">业务出口</span>
+        <select class="field__control" id="push-sink"></select>
+      </label>
+      <p class="settings-form__hint" id="push-hint">推送目标：—</p>
+      <div class="form-actions form-actions--right">
+        <button type="button" class="btn" id="btn-push-cancel">取消</button>
+        <button type="button" class="btn btn--primary" id="btn-push-confirm">
+          <svg class="icon"><use href="#i-send"></use></svg><span>开始推送</span>
+        </button>
       </div>
     </div>
   </div>
 </div>
 
-<!-- 插件市场（Phase 5） -->
-<div id="plugins-modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="plugins-title">
-  <div class="modal__mask" id="plugins-mask"></div>
+<!-- 采集 / 推送任务进度与结果 -->
+<div id="task-dialog" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="task-title">
+  <div class="modal__mask" id="task-dialog-mask"></div>
   <div class="modal__dialog">
     <header class="modal__head">
       <div>
-        <h2 class="modal__title" id="plugins-title">插件市场</h2>
-        <p class="modal__sub" id="plugins-sub">浏览、安装、启停与自检数据源插件和财务出口插件</p>
+        <h2 class="modal__title" id="task-title">任务执行中</h2>
+        <p class="modal__sub" id="task-sub"></p>
       </div>
-      <button type="button" class="modal__close" id="plugins-close" aria-label="关闭">×</button>
+      <button type="button" class="modal__close" id="task-close" aria-label="关闭">×</button>
     </header>
+    <div class="modal__body">
+      <div class="task-progress" id="task-progress">
+        <div class="progress-bar"><span></span></div>
+        <div class="task-progress__status" id="task-status">正在处理，请稍候…</div>
+      </div>
+      <div class="task-result" id="task-result"></div>
+    </div>
+  </div>
+</div>
 
-    <div class="settings">
-      <nav class="settings__nav" id="plugins-tabs" aria-label="插件市场分类">
-        <button type="button" class="settings__tab is-active" data-plugin-tab="installed">已安装插件</button>
-        <button type="button" class="settings__tab" data-plugin-tab="marketplace">社区插件市场</button>
-        <button type="button" class="settings__tab" data-plugin-tab="upload">上传私有插件</button>
-      </nav>
-
-      <div class="settings__body">
-        <!-- 已安装插件 -->
-        <section data-plugin-panel="installed">
-          <div class="settings-toolbar">
-            <label class="field field--inline">
-              <span class="field__label">类型</span>
-              <select class="field__control" id="plugin-kind-filter">
-                <option value="">全部插件</option>
-                <option value="connector">数据源 (connector)</option>
-                <option value="integration">财务出口 (integration)</option>
-              </select>
-            </label>
-            <button type="button" class="btn" id="btn-refresh-plugins">刷新已安装</button>
-            <span class="settings-form__hint" id="plugins-hint">内置插件随包提供；外部插件可启停、自检与卸载。</span>
-          </div>
-          <div id="installed-plugins-list" class="cards"></div>
-        </section>
-
-        <!-- 社区插件市场 -->
-        <section data-plugin-panel="marketplace" hidden>
-          <div class="settings-toolbar">
-            <input class="field__control" id="market-q" placeholder="搜索名称、作者、标签…">
-            <select class="field__control" id="market-kind">
-              <option value="">全部类型</option>
-              <option value="connector">数据源 (connector)</option>
-              <option value="integration">财务出口 (integration)</option>
-            </select>
-            <button type="button" class="btn" id="btn-market-refresh">刷新市场索引</button>
-            <span class="settings-form__hint" id="market-hint"></span>
-          </div>
-          <div id="market-errors" class="check-results" hidden></div>
-          <div id="marketplace-list" class="cards"></div>
-        </section>
-
-        <!-- 上传私有插件 -->
-        <section data-plugin-panel="upload" hidden>
-          <div class="settings-block">
-            <h3 class="subform__title">上传企业自研 / 私有插件 ZIP</h3>
-            <div id="plugin-dropzone" class="dropzone">
-              <input type="file" id="plugin-file-input" accept=".zip,application/zip">
-              <p class="dropzone__hint">拖拽 <code>.zip</code> 到此处，或点击选择文件（最大 10MB）</p>
-            </div>
-            <div class="settings-form__actions">
-              <button type="button" class="btn btn--primary" id="btn-upload-plugin" disabled>上传并安装</button>
-              <span class="settings-form__hint" id="plugin-upload-hint">上传前会校验 SHA256、ZipSlip、AST 导入边界与 API 版本。</span>
-            </div>
-          </div>
-          <div class="settings-block">
-            <h4 class="subform__subtitle">安装校验日志</h4>
-            <div id="plugin-upload-log" class="check-results" hidden></div>
-          </div>
-          <p class="settings-form__hint">私有 ZIP 上传开关由 config.json 的 <code>plugins.allow_unverified_zip</code> 控制；生产环境建议优先使用带 SHA256 的市场索引。</p>
-        </section>
+<!-- 通用确认弹窗 -->
+<div id="confirm-dialog" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+  <div class="modal__mask" id="confirm-mask"></div>
+  <div class="modal__dialog modal__dialog--sm">
+    <header class="modal__head">
+      <div>
+        <h2 class="modal__title" id="confirm-title">确认操作</h2>
+        <p class="modal__sub">此操作需要确认</p>
+      </div>
+      <button type="button" class="modal__close" id="confirm-close" aria-label="关闭">×</button>
+    </header>
+    <div class="modal__body">
+      <p class="confirm-message" id="confirm-message"></p>
+      <div class="form-actions form-actions--right">
+        <button type="button" class="btn" id="confirm-cancel">取消</button>
+        <button type="button" class="btn btn--danger" id="confirm-ok">确认</button>
       </div>
     </div>
   </div>
 </div>
 
 <script src="/static/vendor/echarts.min.js"></script>
+<script src="/static/js/core.js"></script>
+<script src="/static/js/charts.js"></script>
+<script src="/static/js/settings.js"></script>
+<script src="/static/js/dashboard.js"></script>
+<script src="/static/js/plugins.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
